@@ -37,20 +37,6 @@ A 26.4 server needs at least ViaVersion and ViaBackwards 5.13.2 and PacketEvents
 - New world height and deepslate layer support (1.16)
 - A small logo that plays once after joining. Turn it off with `logo-animation: false` in the config
 
-## Spear swapping
-Paper blocks attribute swapping by default, also for players on the newest version. If you want it on your server, set `update-equipment-on-player-actions` to `false` in `config/paper-global.yml` (under `unsupported-settings`). Swapping to a spear then also works for older clients.
-
-## Known limits on older clients
-- Everything needs the resource pack. Players who decline it on 1.16, or whose download fails, only get what ViaBackwards shows.
-- The freezing effect works, but has no icon.
-- The new jukebox menu looks like a chest.
-- Ice and ice crystals make no ambient sounds, and icicles drop no snow dust.
-- Frost Walker ice shows no cracks.
-- On 1.16, mobs and blocks close to your feet can disappear.
-- Steering a new mount reacts a little later with a high ping.
-- While holding a spear, the inventory screen shows Haste. It is only visual.
-- The logo and resource packs of other plugins that change how text is drawn (some HUD plugins) can get in each other's way. Turn the logo off if it is in the wrong place.
-
 ## Performance
 Because of heavy culling for some blocks and just resource pack retextures, blocks don't really lag your game at all. Entities consist of multiple body parts, but are relatively optimized to not lag your client too much. These limbs also get replaced with just 1 model when they are far enough from you, causing even less performance drops.
 In 1.16, support for larger world sizes and deepslate layer was added, but can cause a lag spike while switching through layers. This will probably stay this way for now and is a known issue.
