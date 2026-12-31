@@ -1,5 +1,8 @@
 # The resource pack is sent automatically; 1.17+ clients that decline it are disconnected.
 
+# Plays the ViaVisuals logo once in the bottom right corner after a player loaded the resource pack.
+logo-animation: true
+
 items:
   # Trimmed and copper armor for 1.17 - 1.21.1 clients (drawn by the pack's armor shader).
   armor-trims: true
@@ -9,6 +12,10 @@ locator-bar:
   enabled: true
   # Field of view assumed for the waypoint up/down arrows.
   assumed-fov: 70
+
+spears:
+  # Recharge bar under the crosshair for clients below 1.21.11 that hold a spear.
+  attack-indicator: true
 
 entities:
   # interaction: exact hitboxes of new mobs (1.19.4+ clients). living: hitbox of the stand-in mob.

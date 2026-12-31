@@ -1,18 +1,21 @@
 package dev.bluesparksss.viavisuals.entity;
 
+import org.bukkit.Bukkit;
 import org.bukkit.DyeColor;
 import org.bukkit.Keyed;
 import org.bukkit.Material;
 import org.bukkit.entity.AbstractHorse;
 import org.bukkit.entity.Ageable;
+import dev.bluesparksss.viavisuals.entity.anim.Refl;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Sheep;
 import org.bukkit.entity.Steerable;
 import org.bukkit.inventory.EntityEquipment;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.Damageable;
+import org.bukkit.inventory.meta.LeatherArmorMeta;
 
-import java.lang.reflect.Method;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -22,10 +25,13 @@ public final class AppearanceResolver {
   public record State(String key, Map<String, Integer> parts, boolean baby) {
   }
 
+  private static final int UNDYED = 0xFFFFFF;
+  private static final int LEATHER = 0xA06540;
+
   private AppearanceResolver() {
   }
 
-  public static State resolve(Entity ent, EntityCatalog.Def def) {
+  public static State resolve(Entity ent, EntityCatalog.Def def, boolean holdsLeash) {
     boolean baby = isBaby(ent);
     if (def.babyOnly() && !baby) {
       return null;
@@ -55,6 +61,18 @@ public final class AppearanceResolver {
         if (tame) {
           dyes.put("collar", dye(call(ent, "getCollarColor")));
         }
+        ItemStack armor = baby ? null : bodyItem(ent);
+        if (armor != null && armor.getType().name().equals("WOLF_ARMOR")) {
+          dims.put("armor", "yes");
+          Integer rgb = dyed(armor);
+          if (rgb != null) {
+            dyes.put("armor_dye", rgb);
+          }
+          String cracks = cracks(armor);
+          if (cracks != null) {
+            dyes.put(cracks, UNDYED);
+          }
+        }
       }
       case "fox" -> {
         dims.put("type", keyOf(call(ent, "getFoxType")));
@@ -66,7 +84,7 @@ public final class AppearanceResolver {
           pose = "crouching";
         }
       }
-      case "axolotl", "frog", "mooshroom", "salmon", "zombie_nautilus", "chicken", "cow" ->
+      case "axolotl", "frog", "mooshroom", "salmon", "chicken", "cow" ->
           dims.put(def.dims().containsKey("size") ? "size" : "variant", keyOf(call(ent, "getVariant")));
       case "pig" -> {
         dims.put("variant", keyOf(call(ent, "getVariant")));
@@ -77,10 +95,27 @@ public final class AppearanceResolver {
         dims.put("mood", anger instanceof Integer i && i > 0 ? "angry" : "calm");
         dims.put("nectar", bool(ent, "hasNectar") ? "yes" : "no");
       }
-      case "camel", "camel_husk" -> dims.put("saddle", saddled(ent) ? "yes" : "no");
+      case "camel", "camel_husk" -> {
+        boolean saddle = saddled(ent);
+        dims.put("saddle", saddle ? "yes" : "no");
+        if (saddle && !baby && !ent.isEmpty()) {
+          pose = "ridden";
+        }
+      }
       case "copper_golem" -> dims.put("oxidation", keyOf(first(ent, "getWeatheringState", "getOxidizationState", "getOxidation")));
       case "cushion" -> dims.put("color", keyOf(first(ent, "getColor", "getDyeColor")));
-      case "happy_ghast" -> dims.put("harness", harnessColor(ent));
+      case "happy_ghast" -> {
+        String harness = bodyKind(ent, "_HARNESS");
+        dims.put("harness", harness);
+        if (!harness.equals("none") && !baby) {
+          if (!ent.isEmpty()) {
+            pose = "ridden";
+          }
+          if (holdsLeash) {
+            dyes.put("ropes", UNDYED);
+          }
+        }
+      }
       case "horse" -> {
         dims.put("color", keyOf(call(ent, "getColor")));
         dims.put("markings", switch (keyOf(call(ent, "getStyle"))) {
@@ -96,9 +131,21 @@ public final class AppearanceResolver {
         dims.put("decor", llamaDecor(ent));
       }
       case "trader_llama" -> dims.put("color", keyOf(call(ent, "getColor")));
-      case "nautilus" -> {
+      case "nautilus", "zombie_nautilus" -> {
+        if (def.dims().containsKey("variant")) {
+          dims.put("variant", keyOf(call(ent, "getVariant")));
+        }
         dims.put("saddle", saddled(ent) ? "yes" : "no");
-        dims.put("armor", nautilusArmor(ent));
+        dims.put("armor", bodyKind(ent, "_NAUTILUS_ARMOR"));
+      }
+      case "zombie_horse" -> {
+        String armor = baby ? "none" : bodyKind(ent, "_HORSE_ARMOR");
+        dims.put("armor", armor);
+        dims.put("saddle", !baby && saddled(ent) ? "yes" : "no");
+        if (armor.equals("leather")) {
+          Integer rgb = dyed(bodyItem(ent));
+          dyes.put("armor_dye", rgb == null ? LEATHER : rgb);
+        }
       }
       case "panda" -> {
         dims.put("gene", keyOf(call(ent, "getCombinedGene")));
@@ -133,7 +180,7 @@ public final class AppearanceResolver {
       }
     }
 
-    String age = baby && !"sulfur_cube".equals(def.id()) ? "baby" : "adult";
+    String age = baby && def.babyLook() ? "baby" : "adult";
     StringBuilder key = new StringBuilder(def.id()).append(';').append(age);
     for (String dim : def.dims().keySet()) {
       key.append(';').append(dim).append('=').append(def.dimValue(dim, dims.get(dim)));
@@ -174,20 +221,32 @@ public final class AppearanceResolver {
     return false;
   }
 
-  private static String harnessColor(Entity ent) {
+  private static ItemStack bodyItem(Entity ent) {
     Object body = ent instanceof LivingEntity living && living.getEquipment() != null ? equipmentIn(living.getEquipment(), "BODY") : null;
-    if (body instanceof ItemStack stk && stk.getType().name().endsWith("_HARNESS")) {
-      return stk.getType().name().replace("_HARNESS", "").toLowerCase(Locale.ROOT);
-    }
-    return "none";
+    return body instanceof ItemStack stk ? stk : null;
   }
 
-  private static String nautilusArmor(Entity ent) {
-    Object body = ent instanceof LivingEntity living && living.getEquipment() != null ? equipmentIn(living.getEquipment(), "BODY") : null;
-    if (body instanceof ItemStack stk && stk.getType().name().endsWith("_NAUTILUS_ARMOR")) {
-      return stk.getType().name().replace("_NAUTILUS_ARMOR", "").toLowerCase(Locale.ROOT);
+  private static String bodyKind(Entity ent, String suffix) {
+    ItemStack body = bodyItem(ent);
+    String type = body == null ? "" : body.getType().name();
+    return type.endsWith(suffix) ? type.substring(0, type.length() - suffix.length()).toLowerCase(Locale.ROOT) : "none";
+  }
+
+  private static Integer dyed(ItemStack stk) {
+    if (stk == null || !(stk.getItemMeta() instanceof LeatherArmorMeta meta)
+        || meta.getColor().equals(Bukkit.getItemFactory().getDefaultLeatherColor())) {
+      return null;
     }
-    return "none";
+    return meta.getColor().asRGB();
+  }
+
+  private static String cracks(ItemStack stk) {
+    int max = stk.getType().getMaxDurability();
+    if (max <= 0 || !(stk.getItemMeta() instanceof Damageable meta)) {
+      return null;
+    }
+    float left = (max - meta.getDamage()) / (float) max;
+    return left < 0.32f ? "armor_high" : left < 0.69f ? "armor_medium" : left < 0.95f ? "armor_low" : null;
   }
 
   private static String llamaDecor(Entity ent) {
@@ -244,15 +303,7 @@ public final class AppearanceResolver {
   }
 
   static Object call(Object target, String method) {
-    if (target == null) {
-      return null;
-    }
-    try {
-      Method m = target.getClass().getMethod(method);
-      return m.invoke(target);
-    } catch (ReflectiveOperationException | RuntimeException ex) {
-      return null;
-    }
+    return Refl.call(target, method);
   }
 
 }

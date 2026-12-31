@@ -19,7 +19,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE = PLUGIN_ROOT.parent
 SINCE_FILE = PLUGIN_ROOT / "src" / "main" / "resources" / "registry-since.json"
 OUTPUT = PLUGIN_ROOT / "src" / "main" / "resources" / "custom-items.json"
-SOURCE_VERSIONS = ["26.3", "26.1.2"]
+SOURCE_VERSIONS = ["26.4.1", "26.3", "26.1.2"]
 
 EXCLUDED = {
     "test_block", "test_instance_block",
@@ -35,7 +35,7 @@ EXPLICIT_PROXY = {
     "mace": "WARPED_FUNGUS_ON_A_STICK",
     "brush": "WARPED_FUNGUS_ON_A_STICK",
     "wolf_armor": "WARPED_FUNGUS_ON_A_STICK",
-    "wind_charge": "CARROT_ON_A_STICK",
+    "wind_charge": "WARPED_FUNGUS_ON_A_STICK",
     "copper_sword": "STONE_SWORD",
     "copper_pickaxe": "STONE_PICKAXE",
     "copper_axe": "STONE_AXE",
@@ -50,6 +50,7 @@ EXPLICIT_PROXY = {
     "recovery_compass": "COMPASS",
     "glow_berries": "COOKIE",
     "ominous_bottle": "HONEY_BOTTLE",
+    "ice_ball": "SNOWBALL",
     "blue_egg": "EGG",
     "brown_egg": "EGG",
 }
@@ -63,7 +64,13 @@ ARMOR_TINT = {
 CMD_BASE = {"PAPER": 30001}
 CMD_OTHER_BASE = 40001
 SPEAR_CMD_BASE = 50000
-SPEAR_CMD_STRIDE = 200
+SPEAR_CMD_STRIDE = 500
+RECOIL_TICKS = range(2, 10)
+BRUSH_TICKS = 200
+BRUSH_CYCLE = 10
+BRUSH_SEEN_CMD = 49001
+# item definition of the brush: range_dispatch on use_cycle, per tick left % 10
+BRUSH_SWEEP = (1, 1, 1, 0, 0, 1, 1, 1, 2, 2)
 
 
 def find_source(rel):
@@ -283,25 +290,45 @@ def arm_rotation(x_deg, y_deg, z_deg):
 
 # ItemInHandLayer after translateToHand (right arm, adult).
 HAND = mat_mul(mat_mul(mat_rot("x", -90), mat_rot("y", 180)), mat_translate(1 / 16, 2 / 16, -10 / 16))
-# HumanoidModel.poseBlockingArm with a level head: what a legacy client shows while "blocking".
+# HumanoidModel.poseBlockingArm with a level head: the arm other players see, their spear is a shield in use.
 LEGACY_BLOCK_ARM = arm_rotation(math.degrees(-0.9424779), -30.0, 0.0)
+# The arm of an item without use animation: the holder's own view from outside.
+LEGACY_ITEM_ARM = arm_rotation(-18.0, 0.0, 0.0)
+SHAFT = (-1, 1, 0)
 
 
-def frame_display(base_display, fp, tp):
-    """Display transforms that make a legacy blocking pose render the vanilla spear-use pose."""
+def held_spear(legacy_arm, vanilla_arm, item, display, side=1, slide_from=None):
+    """The vanilla spear, moved so that its grip is in the hand of an arm that hangs differently."""
+    grip = mat_mul(mat_mul(mat_rot("x", -90), mat_rot("y", 180)), mat_translate(side / 16, 2 / 16, -10 / 16))
+    legacy, vanilla = mat_mul(legacy_arm, grip), mat_mul(vanilla_arm, grip)
+    spear = mat_mul(mat_mul(vanilla, item), display)
+    move = [legacy[i][3] - vanilla[i][3] for i in range(3)]
+    if slide_from is not None:
+        rest = mat_mul(slide_from, grip)
+        shaft = [sum(spear[i][k] * SHAFT[k] * (side if k == 0 else 1) for k in range(3)) / math.sqrt(2) for i in range(3)]
+        along = sum((vanilla[i][3] - rest[i][3]) * shaft[i] for i in range(3))
+        move = [move[i] + along * shaft[i] for i in range(3)]
+    return mat_mul(mat_inverse_rigid(legacy), mat_mul(mat_translate(*move), spear))
+
+
+def frame_display(base_display, fp, tp, push=0.0):
+    """Display transforms of one tick of the vanilla spear use, for the holder and for other players (viewer_)."""
     out = {}
     fpr = base_display["firstperson_righthand"]
-    m = mat_mul(pose_matrix(fp), display_matrix(fpr))
+    m = mat_mul(mat_mul(pose_matrix(fp), mat_translate(0, -push, 0)), display_matrix(fpr))
     out["firstperson_righthand"] = decompose_display(m, fpr.get("scale", [1, 1, 1]))
 
     tpr = base_display["thirdperson_righthand"]
     van_arm = arm_rotation(math.degrees(-math.pi / 2 + 0.8) + tp["armX"],
                            math.degrees(-0.1) + tp["armY"], tp["armZ"])
-    corr = mat_mul(mat_inverse_rigid(HAND), mat_mul(mat_mul(mat_inverse_rigid(LEGACY_BLOCK_ARM), van_arm), HAND))
-    m = mat_mul(mat_mul(corr, pose_matrix(tp)), display_matrix(tpr))
-    out["thirdperson_righthand"] = decompose_display(m, tpr.get("scale", [1, 1, 1]))
+    item = mat_mul(mat_translate(0, -0.4 * push, push), pose_matrix(tp))
+    scale = tpr.get("scale", [1, 1, 1])
+    seen = mat_mul(mat_inverse_rigid(mat_mul(LEGACY_BLOCK_ARM, HAND)),
+                   mat_mul(mat_mul(mat_mul(van_arm, HAND), item), display_matrix(tpr)))
+    out["thirdperson_righthand"] = decompose_display(held_spear(LEGACY_ITEM_ARM, van_arm, item, display_matrix(tpr)), scale)
+    out["viewer_righthand"] = decompose_display(seen, scale)
 
-    for hand in ("firstperson", "thirdperson"):
+    for hand in ("firstperson", "thirdperson", "viewer"):
         right = out[hand + "_righthand"]
         rot = right["rotation"]
         out[hand + "_lefthand"] = {"rotation": [rot[0], -rot[1], -rot[2]],
@@ -309,25 +336,83 @@ def frame_display(base_display, fp, tp):
     return out
 
 
-def spear_frames(sp, base_display):
-    """Samples the use animation per tick and collapses ticks with near-identical poses."""
+def hit_push(ticks):
+    """hitFeedbackAmount: how far a charge hit pushes the spear back, in blocks."""
+    x = progress(ticks, 3, 10)
+    return 0.4 * (1 - (1 - progress(ticks, 1, 3)) ** 4 - (1 - math.cos(math.pi * x)) / 2)
+
+
+def recoil_frames(sp, base_display, max_px=6, max_deg=15):
+    """The push of a charge hit. Hits at ticks with a similar pose share their frames: starts[i] is the first tick of set i."""
+    import spear_jab
+
     end = sp["damageTicks"] + sp["delayTicks"]
+    plain = [frame_display(base_display, first_person_pose(sp, t), third_person_pose(sp, t)) for t in range(end + 1)]
+    starts, frames = [], []
+    for hit in range(sp["delayTicks"], end - 12):
+        if starts and all(px <= max_px and deg <= max_deg for px, deg in (
+                spear_jab.pose_distance(plain[min(end, hit + k)], plain[min(end, starts[-1] + k)]) for k in (0, 4, 8))):
+            continue
+        starts.append(hit)
+        for k in RECOIL_TICKS:
+            t = min(end, hit + k)
+            frames.append(frame_display(base_display, first_person_pose(sp, t), third_person_pose(sp, t), hit_push(k)))
+    return starts, frames
+
+
+def spear_frames(sp, base_display):
+    """One pose per tick of the use animation, a tick without movement repeats the pose before it."""
     frames, timeline = [], []
-    last = None
-    for t in range(0, end + 1):
-        fp = first_person_pose(sp, t)
-        tp = third_person_pose(sp, t)
-        sig = [round(v, 3) for v in fp["t"]] + [round(r[1], 1) for r in fp["rot"]] \
-            + [round(tp["t"][2], 3)] + [round(r[1], 1) for r in tp["rot"]] + [round(tp["armX"], 1)]
-        if last is None or any(abs(a - b) > tol for a, b, tol in zip(
-                sig, last, [0.012] * 3 + [3.5] * 2 + [0.02] + [4.0] * 2 + [4.0])):
-            frames.append(frame_display(base_display, fp, tp))
-            last = sig
+    for t in range(sp["damageTicks"] + sp["delayTicks"] + 1):
+        frame = frame_display(base_display, first_person_pose(sp, t), third_person_pose(sp, t))
+        if not frames or frame != frames[-1]:
+            frames.append(frame)
         timeline.append(len(frames) - 1)
     return frames, timeline
 
 
+def mirrored(tr):
+    """What the client makes of the display of a left hand, and back."""
+    t, r = tr.get("translation", [0, 0, 0]), tr.get("rotation", [0, 0, 0])
+    return {**tr, "translation": [-t[0], t[1], t[2]], "rotation": [r[0], -r[1], -r[2]]}
+
+
+def brush_poses():
+    """ItemInHandRenderer.applyBrushTransform per tick left % 10, and the three sweeps other players see."""
+    def display(model):
+        return json.loads(find_source(f"assets/minecraft/models/item/{model}.json").read_text(encoding="utf-8")).get("display", {})
+
+    first_left = display("brush")["firstperson_lefthand"]
+    first_right = display("handheld")["firstperson_righthand"]
+    vanilla_arm = arm_rotation(-36.0, 0.0, 0.0)
+    seen = []
+    for sweep in range(3):
+        out = {}
+        shown = display(f"brush_brushing_{sweep}")
+        for hand, side in (("thirdperson_righthand", 1), ("thirdperson_lefthand", -1)):
+            tr = shown[hand] if side > 0 else mirrored(shown[hand])
+            m = held_spear(LEGACY_ITEM_ARM, vanilla_arm, mat_identity(), display_matrix(tr), side)
+            pose = decompose_display(m, tr["scale"])
+            out[hand] = pose if side > 0 else mirrored(pose)
+        seen.append(out)
+    frames = []
+    for left in range(BRUSH_CYCLE):
+        phase = 1 - (left + 0.5) / BRUSH_CYCLE
+        sweep = mat_rot("x", -15 + 75 * math.cos(2 * math.pi * phase))
+        right = mat_mul(mat_mul(mat_translate(-0.25, 0.22, 0.35), mat_rot("x", -80)), mat_mul(mat_rot("y", 90), sweep))
+        other = mat_mul(mat_mul(mat_translate(0.1, 0.83, 0.35), mat_rot("x", -80)), mat_mul(mat_rot("y", -90), sweep))
+        other = mat_mul(other, mat_translate(-0.3, 0.22, 0.35))
+        frames.append({
+            "firstperson_righthand": decompose_display(mat_mul(right, display_matrix(first_right)), first_right["scale"]),
+            "firstperson_lefthand": mirrored(decompose_display(mat_mul(other, display_matrix(mirrored(first_left))), first_left["scale"])),
+            **seen[BRUSH_SWEEP[left]],
+        })
+    return {"ticks": BRUSH_TICKS, "frames": frames, "seenCmd": BRUSH_SEEN_CMD, "seen": seen, "sweep": list(BRUSH_SWEEP)}
+
+
 def main():
+    import spear_jab
+
     since = json.loads(SINCE_FILE.read_text(encoding="utf-8"))["items"]
     spear_base_display = json.loads(
         find_source("assets/minecraft/models/item/spear_in_hand.json").read_text(encoding="utf-8"))["display"]
@@ -354,10 +439,18 @@ def main():
             entry.update({"proxy": "CARROT_ON_A_STICK", "cmd": base, "spear": {
                 **sp,
                 "inHandCmd": base + 1,
+                "stillCmd": base + 2,
+                "mobCmd": base + 3,
                 "frameCmdBase": base + 10,
                 "frames": frames,
                 "timeline": timeline,
             }})
+            spear_jab.add_jab(item_id, entry["spear"])
+            starts, pushed = recoil_frames(sp, spear_base_display)
+            entry["spear"]["recoil"] = {"starts": starts, "firstFrame": len(entry["spear"]["frames"]), "fromTick": RECOIL_TICKS[0],
+                                        "length": len(RECOIL_TICKS)}
+            entry["spear"]["frames"] += pushed
+            frames = entry["spear"]["frames"]
             if len(frames) > SPEAR_CMD_STRIDE - 10:
                 sys.exit(f"{item_id}: {len(frames)} frames exceed the CMD stride")
         else:
@@ -371,6 +464,8 @@ def main():
             entry.update({"proxy": proxy, "cmd": cmd})
             if item_id in ARMOR_TINT:
                 entry["tint"] = ARMOR_TINT[item_id]
+        if item_id == "brush":
+            entry["brush"] = brush_poses()
         if item_id.endswith("_spawn_egg"):
             entry["spawnEgg"] = True
         items.append(entry)

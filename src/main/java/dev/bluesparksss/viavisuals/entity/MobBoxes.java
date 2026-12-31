@@ -133,21 +133,18 @@ public final class MobBoxes {
   }
 
   public void tick(int entId, Entity entity, Set<UUID> viewers, java.util.function.Consumer<Player> respawn) {
-    if (!enabled) {
+    if (!enabled && entity instanceof LivingEntity) {
       return;
     }
-    float width = (float) entity.getWidth();
-    float height = (float) entity.getHeight();
+    float fullWidth = (float) entity.getWidth();
+    float fullHeight = (float) entity.getHeight();
     boolean leashed = entity instanceof LivingEntity liv && liv.isLeashed();
     for (UUID viewer : viewers) {
       Player player = Bukkit.getPlayer(viewer);
       if (player == null) {
         continue;
       }
-      // A ridden mob is swapped for its stand-in so the rider's seat height matches that mob. Non-living
-      // entities (cushions) keep their interaction box: its height is the entity's real height, so the
-      // rider sits on top of it instead of on a full-size stand-in.
-      boolean wantLiving = leashed || (entity instanceof LivingEntity && entity.equals(player.getVehicle()));
+      boolean wantLiving = leashed;
       Set<Integer> liv = set(living, viewer);
       if (wantLiving != liv.contains(entId)) {
         if (wantLiving) {
@@ -161,6 +158,9 @@ public final class MobBoxes {
       if (!isBoxed(viewer, entId)) {
         continue;
       }
+      boolean ridden = entity instanceof LivingEntity && entity.equals(player.getVehicle());
+      float width = ridden ? 0f : fullWidth;
+      float height = ridden ? 0f : fullHeight;
       Map<Integer, float[]> mine = sent.computeIfAbsent(viewer, k -> new ConcurrentHashMap<>());
       float[] last = mine.get(entId);
       if (last == null || Math.abs(last[0] - width) > SIZE_EPS || Math.abs(last[1] - height) > SIZE_EPS) {

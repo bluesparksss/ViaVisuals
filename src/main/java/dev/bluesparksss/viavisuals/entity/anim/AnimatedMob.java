@@ -53,6 +53,9 @@ public final class AnimatedMob {
   private boolean haveHead;
 
   private int age;
+  private final MobHands hands;
+  private final boolean[] holding = new boolean[2];
+  private double[] leftTransform;
   private final boolean[] nodeVisible;
   private final boolean[] nodeDraw;
 
@@ -71,14 +74,30 @@ public final class AnimatedMob {
     for (int i = 0; i < boneCount; i++) {
       boneNode[i] = rig.indexOfPath(bones.get(i).path());
     }
-    this.translation = new float[boneCount * 3];
-    this.rotation = new float[boneCount * 4];
-    this.scale = new float[boneCount * 3];
-    this.shown = new boolean[boneCount];
+    this.hands = MobHands.of(entityId, rig, baby);
+    int slots = boneCount + (hands == null ? 0 : 3);
+    this.translation = new float[slots * 3];
+    this.rotation = new float[slots * 4];
+    this.scale = new float[slots * 3];
+    this.shown = new boolean[slots];
     this.nodeVisible = new boolean[rig.nodeCount()];
     this.nodeDraw = new boolean[rig.nodeCount()];
     this.driver = AnimDrivers.create(entityId);
     this.driver.attach(this, catalog);
+  }
+
+  public boolean hasHands() {
+    return hands != null;
+  }
+
+  public int handSlot(int hand) {
+    return boneCount + hand;
+  }
+
+  public void setHolding(boolean right, boolean left, double[] leftTransform) {
+    this.leftTransform = leftTransform;
+    holding[0] = right;
+    holding[1] = left;
   }
 
   public void tickInputs(double x, double y, double z, boolean alive, boolean passenger) {
@@ -151,6 +170,9 @@ public final class AnimatedMob {
     return d;
   }
 
+  /** The body yaw of the last {@link #solve}. */
+  float facing;
+
   public void solve(float bodyYaw, float pitch, float roll, Runnable extraPose) {
     float relYaw = haveHead ? wrap(headYaw - bodyYaw) : 0f;
     Map<String, Object> inputFlags = flags;
@@ -180,22 +202,14 @@ public final class AnimatedMob {
       nodeVisible[i] = solver.visible[i] && (p < 0 || nodeVisible[p]);
       nodeDraw[i] = nodeVisible[i] && !solver.skip[i];
     }
+    facing = bodyYawDeg;
     double yaw = Math.toRadians(-bodyYawDeg);
     double cy = Math.cos(yaw);
     double sy = Math.sin(yaw);
     double roll = Math.toRadians(rollDeg);
     double cr = Math.cos(roll);
     double sr = Math.sin(roll);
-    double e00 = cy * cr;
-    double e01 = -cy * sr;
-    double e02 = sy;
-    double e10 = sr;
-    double e11 = cr;
-    double e12 = 0;
-    double e20 = -sy * cr;
-    double e21 = sy * sr;
-    double e22 = cy;
-    double frameY = app.frameY();
+    double[] env = {cy * cr, -cy * sr, sy, sr, cr, 0, -sy * cr, sy * sr, cy};
     for (int b = 0; b < boneCount; b++) {
       int node = boneNode[b];
       if (node < 0 || !nodeDraw[node]) {
@@ -203,60 +217,85 @@ public final class AnimatedMob {
         continue;
       }
       shown[b] = true;
-      int m = node * 12;
-      double[] mat = solver.mat;
-      double a00 = mat[m];
-      double a01 = -mat[m + 1];
-      double a02 = -mat[m + 2];
-      double a10 = -mat[m + 4];
-      double a11 = mat[m + 5];
-      double a12 = mat[m + 6];
-      double a20 = -mat[m + 8];
-      double a21 = mat[m + 9];
-      double a22 = mat[m + 10];
-      double tx = mat[m + 3];
-      double ty = frameY - mat[m + 7];
-      double tz = -mat[m + 11];
-      double s0 = Math.sqrt(a00 * a00 + a10 * a10 + a20 * a20);
-      double s1 = Math.sqrt(a01 * a01 + a11 * a11 + a21 * a21);
-      double s2 = Math.sqrt(a02 * a02 + a12 * a12 + a22 * a22);
-      double inv0 = s0 < 1e-9 ? 0 : 1 / s0;
-      double inv1 = s1 < 1e-9 ? 0 : 1 / s1;
-      double inv2 = s2 < 1e-9 ? 0 : 1 / s2;
-      double r00 = a00 * inv0;
-      double r10 = a10 * inv0;
-      double r20 = a20 * inv0;
-      double r01 = a01 * inv1;
-      double r11 = a11 * inv1;
-      double r21 = a21 * inv1;
-      double r02 = a02 * inv2;
-      double r12 = a12 * inv2;
-      double r22 = a22 * inv2;
-      double det = r00 * (r11 * r22 - r12 * r21) - r01 * (r10 * r22 - r12 * r20) + r02 * (r10 * r21 - r11 * r20);
-      if (det < 0) {
-        s0 = -s0;
-        r00 = -r00;
-        r10 = -r10;
-        r20 = -r20;
-      }
-      double l00 = e00 * r00 + e01 * r10 + e02 * r20;
-      double l01 = e00 * r01 + e01 * r11 + e02 * r21;
-      double l02 = e00 * r02 + e01 * r12 + e02 * r22;
-      double l10 = e10 * r00 + e11 * r10 + e12 * r20;
-      double l11 = e10 * r01 + e11 * r11 + e12 * r21;
-      double l12 = e10 * r02 + e11 * r12 + e12 * r22;
-      double l20 = e20 * r00 + e21 * r10 + e22 * r20;
-      double l21 = e20 * r01 + e21 * r11 + e22 * r21;
-      double l22 = e20 * r02 + e21 * r12 + e22 * r22;
-      translation[b * 3] = (float) (e00 * tx + e01 * ty + e02 * tz);
-      translation[b * 3 + 1] = (float) (e10 * tx + e11 * ty + e12 * tz);
-      translation[b * 3 + 2] = (float) (e20 * tx + e21 * ty + e22 * tz);
-      float inv = 1f / app.bones().get(b).fit();
-      scale[b * 3] = (float) s0 * inv;
-      scale[b * 3 + 1] = (float) s1 * inv;
-      scale[b * 3 + 2] = (float) s2 * inv;
-      quaternion(l00, l01, l02, l10, l11, l12, l20, l21, l22, rotation, b * 4);
+      place(b, solver.mat, node * 12, env, 1f / app.bones().get(b).fit());
     }
+    for (int h = 0; hands != null && h < 2; h++) {
+      int b = boneCount + h;
+      shown[b] = holding[h] && nodeVisible[hands.node(h)];
+      if (shown[b]) {
+        place(b, hands.matrix(h, this, null), 0, env, 1f);
+      }
+    }
+    if (hands != null) {
+      int b = boneCount + 2;
+      shown[b] = shown[b - 1];
+      if (shown[b]) {
+        place(b, hands.matrix(1, this, leftTransform), 0, env, 1f);
+      }
+    }
+  }
+
+  private void place(int b, double[] mat, int m, double[] env, float inv) {
+    double e00 = env[0];
+    double e01 = env[1];
+    double e02 = env[2];
+    double e10 = env[3];
+    double e11 = env[4];
+    double e12 = env[5];
+    double e20 = env[6];
+    double e21 = env[7];
+    double e22 = env[8];
+    double frameY = app.frameY();
+    double a00 = mat[m];
+    double a01 = -mat[m + 1];
+    double a02 = -mat[m + 2];
+    double a10 = -mat[m + 4];
+    double a11 = mat[m + 5];
+    double a12 = mat[m + 6];
+    double a20 = -mat[m + 8];
+    double a21 = mat[m + 9];
+    double a22 = mat[m + 10];
+    double tx = mat[m + 3];
+    double ty = frameY - mat[m + 7];
+    double tz = -mat[m + 11];
+    double s0 = Math.sqrt(a00 * a00 + a10 * a10 + a20 * a20);
+    double s1 = Math.sqrt(a01 * a01 + a11 * a11 + a21 * a21);
+    double s2 = Math.sqrt(a02 * a02 + a12 * a12 + a22 * a22);
+    double inv0 = s0 < 1e-9 ? 0 : 1 / s0;
+    double inv1 = s1 < 1e-9 ? 0 : 1 / s1;
+    double inv2 = s2 < 1e-9 ? 0 : 1 / s2;
+    double r00 = a00 * inv0;
+    double r10 = a10 * inv0;
+    double r20 = a20 * inv0;
+    double r01 = a01 * inv1;
+    double r11 = a11 * inv1;
+    double r21 = a21 * inv1;
+    double r02 = a02 * inv2;
+    double r12 = a12 * inv2;
+    double r22 = a22 * inv2;
+    double det = r00 * (r11 * r22 - r12 * r21) - r01 * (r10 * r22 - r12 * r20) + r02 * (r10 * r21 - r11 * r20);
+    if (det < 0) {
+      s0 = -s0;
+      r00 = -r00;
+      r10 = -r10;
+      r20 = -r20;
+    }
+    double l00 = e00 * r00 + e01 * r10 + e02 * r20;
+    double l01 = e00 * r01 + e01 * r11 + e02 * r21;
+    double l02 = e00 * r02 + e01 * r12 + e02 * r22;
+    double l10 = e10 * r00 + e11 * r10 + e12 * r20;
+    double l11 = e10 * r01 + e11 * r11 + e12 * r21;
+    double l12 = e10 * r02 + e11 * r12 + e12 * r22;
+    double l20 = e20 * r00 + e21 * r10 + e22 * r20;
+    double l21 = e20 * r01 + e21 * r11 + e22 * r21;
+    double l22 = e20 * r02 + e21 * r12 + e22 * r22;
+    translation[b * 3] = (float) (e00 * tx + e01 * ty + e02 * tz);
+    translation[b * 3 + 1] = (float) (e10 * tx + e11 * ty + e12 * tz);
+    translation[b * 3 + 2] = (float) (e20 * tx + e21 * ty + e22 * tz);
+    scale[b * 3] = (float) s0 * inv;
+    scale[b * 3 + 1] = (float) s1 * inv;
+    scale[b * 3 + 2] = (float) s2 * inv;
+    quaternion(l00, l01, l02, l10, l11, l12, l20, l21, l22, rotation, b * 4);
   }
 
   static void quaternion(double m00, double m01, double m02, double m10, double m11, double m12, double m20, double m21,

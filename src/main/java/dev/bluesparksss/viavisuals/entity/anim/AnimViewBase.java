@@ -18,7 +18,7 @@ abstract class AnimViewBase implements AnimLook {
 
   private static final Map<String, ItemStack> ITEMS = new ConcurrentHashMap<>();
 
-  protected record Limb(int id, int src, AnimCatalog.Bone bone, int rgb) {
+  protected record Limb(int id, int src, AnimCatalog.Bone bone, AnimCatalog.Bone other, int rgb) {
   }
 
   protected final Limb[] limbs;
@@ -26,9 +26,21 @@ abstract class AnimViewBase implements AnimLook {
   protected boolean hurt;
 
   protected AnimViewBase(List<AnimCatalog.Bone> bones, Map<String, PartLimbs> parts) {
+    this(bones, parts, false, false, null, -1);
+  }
+
+  protected AnimViewBase(List<AnimCatalog.Bone> bones, Map<String, PartLimbs> parts, boolean hands, boolean fixedLeft,
+                         AnimCatalog.Stands stands, int seat) {
     List<Limb> all = new ArrayList<>();
     for (int i = 0; i < bones.size(); i++) {
-      all.add(new Limb(ProxyEntities.nextId(), i, bones.get(i), -1));
+      if (stands == null || !stands.covers().contains(bones.get(i).path())) {
+        all.add(new Limb(ProxyEntities.nextId(), i, bones.get(i), null, -1));
+      }
+      if (stands != null && stands.on().equals(bones.get(i).path())) {
+        for (List<AnimCatalog.Bone> looks : seat < 0 ? stands.pieces() : List.of(stands.riders().get(seat))) {
+          all.add(new Limb(ProxyEntities.nextId(), i, looks.get(0), looks.size() > 1 ? looks.get(1) : null, -1));
+        }
+      }
     }
     for (Map.Entry<String, PartLimbs> part : parts.entrySet()) {
       partColors.put(part.getKey(), part.getValue().rgb());
@@ -41,9 +53,13 @@ abstract class AnimViewBase implements AnimLook {
           }
         }
         if (src >= 0) {
-          all.add(new Limb(ProxyEntities.nextId(), src, bone, part.getValue().rgb()));
+          all.add(new Limb(ProxyEntities.nextId(), src, bone, null, part.getValue().rgb()));
         }
       }
+    }
+    if (hands) {
+      all.add(new Limb(ProxyEntities.nextId(), bones.size(), null, null, -1));
+      all.add(new Limb(ProxyEntities.nextId(), bones.size() + (fixedLeft ? 2 : 1), null, null, -1));
     }
     this.limbs = all.toArray(new Limb[0]);
   }
@@ -67,7 +83,10 @@ abstract class AnimViewBase implements AnimLook {
   }
 
   protected static ItemStack limbItem(Limb limb, boolean hurt) {
-    AnimCatalog.Bone bone = limb.bone();
+    return limbItem(limb, limb.bone(), hurt);
+  }
+
+  protected static ItemStack limbItem(Limb limb, AnimCatalog.Bone bone, boolean hurt) {
     return hurt ? item(bone.hurtProxy(), bone.hurtCmd(), limb.rgb()) : item(bone.proxy(), bone.cmd(), limb.rgb());
   }
 }

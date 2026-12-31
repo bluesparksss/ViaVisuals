@@ -16,6 +16,7 @@ import com.github.retrooper.packetevents.protocol.world.chunk.impl.v_1_18.Chunk_
 import com.github.retrooper.packetevents.protocol.world.chunk.palette.DataPalette;
 import com.github.retrooper.packetevents.protocol.world.chunk.palette.GlobalPalette;
 import com.github.retrooper.packetevents.util.Vector3i;
+import com.github.retrooper.packetevents.wrapper.PacketWrapper;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBlockChange;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerChunkData;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata;
@@ -25,6 +26,7 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSp
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerUnloadChunk;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import dev.bluesparksss.viavisuals.version.VersionManager;
+import dev.bluesparksss.viavisuals.world.HeightWindow;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -136,28 +138,47 @@ public final class BlockPacketListener extends PacketListenerAbstract {
         WrapperPlayServerUnloadChunk pkt = new WrapperPlayServerUnloadChunk(event);
         displays.clearChunk(user, pkt.getChunkX(), pkt.getChunkZ());
         light.unload(user.getUUID(), pkt.getChunkX(), pkt.getChunkZ());
-        occlusion.unloadChunk(player.getWorld(), pkt.getChunkX(), pkt.getChunkZ());
+        occlusion.unloadChunk(player.getWorld(), user.getUUID(), pkt.getChunkX(), pkt.getChunkZ());
       }
     } catch (RuntimeException ex) {
       plugin.getLogger().log(Level.WARNING, "Block rewrite failed for " + type + " to " + player.getName(), ex);
     }
-    var queued = displays.drainPending();
-    if (!queued.isEmpty()) {
-      event.getTasksAfterSend().add(() -> dev.bluesparksss.viavisuals.display.ProxyEntities.send(user, queued));
+    if (type != PacketType.Play.Server.CHUNK_DATA && type != PacketType.Play.Server.BLOCK_CHANGE
+        && type != PacketType.Play.Server.MULTI_BLOCK_CHANGE && type != PacketType.Play.Server.UNLOAD_CHUNK) {
+      return;
+    }
+    Runnable queued = displays.queued(user);
+    if (queued != null) {
+      event.getTasksAfterSend().add(queued);
     }
   }
 
   private void handleChunk(PacketSendEvent event, User user, ProtocolVersion client, Player player) {
+    PacketWrapper<?> opened = event.getLastUsedWrapper();
     WrapperPlayServerChunkData pkt = new WrapperPlayServerChunkData(event);
     Column col = pkt.getColumn();
+    occlusion.resent(player.getWorld(), user.getUUID(), col.getX(), col.getZ());
+    displays.beginChunk(user, col.getX(), col.getZ());
+    light.unload(user.getUUID(), col.getX(), col.getZ());
+    try {
+      if (rewriteSections(user, client, col)) {
+        event.markForReEncode(true);
+      } else if (opened == null && HeightWindow.low(user) == 0) {
+        event.setLastUsedWrapper(null);
+      }
+    } finally {
+      displays.endChunk(user, col.getX(), col.getZ());
+    }
+  }
+
+  private boolean rewriteSections(User user, ProtocolVersion client, Column col) {
     int minY = user.getMinWorldHeight();
     BaseChunk[] sections = col.getChunks();
+    boolean[] touched = catalog.touchedFor(client);
     boolean dirty = false;
-    displays.clearChunk(user, col.getX(), col.getZ());
-    occlusion.invalidate(player.getWorld(), col.getX(), col.getZ());
     for (int sec = 0; sec < sections.length; sec++) {
       BaseChunk section = sections[sec];
-      if (section == null || section.isEmpty() || !mayContainRelevant(section)) {
+      if (section == null || section.isEmpty() || !mayTouch(section, touched)) {
         continue;
       }
       int baseY = minY + sec * 16;
@@ -165,7 +186,7 @@ public final class BlockPacketListener extends PacketListenerAbstract {
         for (int z = 0; z < 16; z++) {
           for (int x = 0; x < 16; x++) {
             int id = section.getBlockId(x, y, z);
-            if (!catalog.isRelevant(id)) {
+            if (id < 0 || id >= touched.length || !touched[id]) {
               continue;
             }
             int out = rewrite(user, client, id, (col.getX() << 4) + x, baseY + y, (col.getZ() << 4) + z, true);
@@ -177,12 +198,10 @@ public final class BlockPacketListener extends PacketListenerAbstract {
         }
       }
     }
-    if (dirty) {
-      event.markForReEncode(true);
-    }
+    return dirty;
   }
 
-  private boolean mayContainRelevant(BaseChunk section) {
+  private static boolean mayTouch(BaseChunk section, boolean[] touched) {
     if (!(section instanceof Chunk_v1_18 chunk)) {
       return true;
     }
@@ -191,7 +210,8 @@ public final class BlockPacketListener extends PacketListenerAbstract {
       return true;
     }
     for (int i = 0; i < data.palette.size(); i++) {
-      if (catalog.isRelevant(data.palette.idToState(i))) {
+      int id = data.palette.idToState(i);
+      if (id >= 0 && id < touched.length && touched[id]) {
         return true;
       }
     }
@@ -216,17 +236,20 @@ public final class BlockPacketListener extends PacketListenerAbstract {
 
   private int rewrite(User user, ProtocolVersion client, int state, int x, int y, int z, boolean bulk) {
     BlockCatalog.Mapping map = catalog.mappingFor(state, client);
-    if (client.olderThan(ProtocolVersion.v1_17)) {
-      light.seen(user.getUUID(), x, y, z, map != null && map.emits(), bulk);
+    light.seen(user.getUUID(), x, y, z, map == null ? 0 : catalog.missingLight(map, client), bulk);
+    if (!bulk && client.olderThan(ProtocolVersion.v1_20)) {
+      light.changed(user.getUUID(), x, y, z, state);
     }
     if (map == null) {
-      displays.remove(user, x, y, z);
+      if (!bulk) {
+        displays.remove(user, x, y, z);
+      }
       int canon = catalog.canonicalFor(state);
       return canon >= 0 ? canon : state;
     }
     if (map.hasDisplay()) {
       displays.show(user, client, x, y, z, map, bulk);
-    } else {
+    } else if (!bulk) {
       displays.remove(user, x, y, z);
     }
     return catalog.carrierFor(map, client);

@@ -45,9 +45,13 @@ public final class AnimDrivers {
 
   static class Living extends AnimDriver {
 
+    private static final java.util.Set<String> BABIES_LOWER_ARMS =
+        java.util.Set.of("zombie", "husk", "drowned", "frostbite", "zombie_villager", "zombified_piglin");
+
     private boolean swinging;
     private int swingTime;
     private float swimAmount;
+    private boolean armsDown;
 
     @Override
     protected void tick(Entity ent, String pose, boolean poseChanged, int[] events, int count) {
@@ -68,6 +72,7 @@ public final class AnimDrivers {
       mob.flags.put("swingAnimation", swinging ? swingTime / 6.0 : 0.0);
       mob.flags.put("isInWater", ent.isInWater());
       mob.flags.put("isPassenger", ent.isInsideVehicle());
+      mob.flags.put("isRidden", !ent.isEmpty());
       boolean crouching = pose.equals("SNEAKING") || pose.equals("CROUCHING");
       mob.flags.put("isCrouching", crouching);
       boolean swimming = pose.equals("SWIMMING");
@@ -76,7 +81,24 @@ public final class AnimDrivers {
       if (ent instanceof org.bukkit.entity.Mob m) {
         mob.flags.put("isAggressive", m.isAggressive());
       }
+      armsDown = mob.baby && BABIES_LOWER_ARMS.contains(mob.entityId) && ent instanceof LivingEntity held
+          && held.getEquipment() != null && !held.getEquipment().getItemInMainHand().getType().isAir();
       living(ent, pose, poseChanged, events, count);
+    }
+
+    @Override
+    public void apply(double[] pose) {
+      int right = armsDown ? mob.rig.indexOfName("right_arm") * RigData.CH : -1;
+      int left = armsDown ? mob.rig.indexOfName("left_arm") * RigData.CH : -1;
+      if (right < 0 || left < 0) {
+        return;
+      }
+      double swing = Math.sin((swinging ? swingTime / 6.0 : 0.0) * Math.PI);
+      double drop = Math.PI / (Boolean.TRUE.equals(mob.flags.get("isAggressive")) ? 1.5 : 2.25) - 2.4 * swing;
+      pose[right + 3] += drop;
+      pose[left + 3] += drop;
+      pose[right + 4] += 0.2;
+      pose[left + 4] -= 0.2;
     }
 
     protected void living(Entity ent, String pose, boolean poseChanged, int[] events, int count) {
@@ -832,6 +854,7 @@ public final class AnimDrivers {
     private final AnimState dropNoItem = new AnimState();
     private int idleStart;
     private boolean holding;
+    private boolean idling = true;
     private final java.util.Random random = new java.util.Random();
 
     @Override
@@ -842,6 +865,7 @@ public final class AnimDrivers {
             || !living.getEquipment().getItemInOffHand().getType().isAir();
       }
       String state = Refl.enumName(ent, "getState");
+      idling = !state.startsWith("GETTING") && !state.startsWith("DROPPING");
       switch (state) {
         case "GETTING_ITEM" -> {
           idle.halt();
@@ -890,6 +914,11 @@ public final class AnimDrivers {
           }
         }
       }
+    }
+
+    @Override
+    public boolean idleHands() {
+      return idling;
     }
 
     @Override

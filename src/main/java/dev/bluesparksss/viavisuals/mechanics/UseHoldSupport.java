@@ -4,8 +4,10 @@ import com.github.retrooper.packetevents.event.PacketListenerAbstract;
 import com.github.retrooper.packetevents.event.PacketListenerPriority;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.protocol.player.DiggingAction;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerBlockPlacement;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerDigging;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientUseItem;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerAcknowledgeBlockChanges;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
@@ -28,8 +30,9 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class UseHoldSupport extends PacketListenerAbstract {
 
   private static final Material SPYGLASS = Material.matchMaterial("spyglass");
+  private static final Material BRUSH = Material.matchMaterial("brush");
   private static final Set<Material> HOLD_ITEMS = java.util.stream.Stream.concat(
-          java.util.stream.Stream.of(SPYGLASS, Material.matchMaterial("brush")),
+          java.util.stream.Stream.of(SPYGLASS, BRUSH),
           java.util.Arrays.stream(Material.values()).filter(mat -> isBundle(mat) || isSpear(mat)))
       .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toUnmodifiableSet());
   private static final long RELEASE_GAP_MS = 300;
@@ -51,6 +54,10 @@ public final class UseHoldSupport extends PacketListenerAbstract {
   @Override
   public void onPacketReceive(PacketReceiveEvent event) {
     var type = event.getPacketType();
+    if (type == PacketType.Play.Client.PLAYER_DIGGING) {
+      onRelease(event);
+      return;
+    }
     boolean onBlock = type == PacketType.Play.Client.PLAYER_BLOCK_PLACEMENT;
     if (!onBlock && type != PacketType.Play.Client.USE_ITEM) {
       return;
@@ -100,6 +107,24 @@ public final class UseHoldSupport extends PacketListenerAbstract {
         event.getUser().sendPacket(new WrapperPlayServerAcknowledgeBlockChanges(seq));
       }
     }
+  }
+
+  private void onRelease(PacketReceiveEvent event) {
+    Player player = event.getPlayer();
+    if (player == null || SPYGLASS == null || !player.isHandRaised()
+        || new WrapperPlayClientPlayerDigging(event).getAction() != DiggingAction.RELEASE_USE_ITEM) {
+      return;
+    }
+    ItemStack active = player.getActiveItem();
+    if (active != null && active.getType() == SPYGLASS && seesProxy(player, active)) {
+      Bukkit.getScheduler().runTask(plugin, () -> player.playSound(player.getLocation(),
+          "minecraft:item.spyglass.stop_using", SoundCategory.PLAYERS, 1.0f, 1.0f));
+    }
+  }
+
+  // The synced using-item flag makes the client stop clicking and send a real release for these.
+  private static boolean clientReleases(Material mat) {
+    return mat == SPYGLASS || mat == BRUSH;
   }
 
   private static boolean isBundle(Material mat) {
@@ -162,9 +187,8 @@ public final class UseHoldSupport extends PacketListenerAbstract {
       }
       if (now - ent.getValue() > RELEASE_GAP_MS) {
         lastUse.remove(ent.getKey());
-        player.clearActiveItem();
-        if (active.getType() == SPYGLASS) {
-          player.getWorld().playSound(player.getLocation(), "minecraft:item.spyglass.stop_using", SoundCategory.PLAYERS, 1.0f, 1.0f);
+        if (!clientReleases(active.getType())) {
+          player.clearActiveItem();
         }
       }
     }

@@ -31,6 +31,7 @@ import java.util.function.Consumer;
 final class ProxyOverrides {
 
   static final String MODERN_OVERLAY_DIR = "modern_item_select";
+  private static final String SPEAR_PROXY = "carrot_on_a_stick";
   private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
   record Entry(int cmd, String model, JsonObject predicate, JsonObject modern, boolean legacyOnly) {
@@ -139,6 +140,12 @@ final class ProxyOverrides {
     Path dst = staging.resolve(MODERN_OVERLAY_DIR + "/assets/minecraft/items/" + proxy + ".json");
     Files.createDirectories(dst.getParent());
     Files.writeString(dst, GSON.toJson(root), StandardCharsets.UTF_8);
+    if (proxy.equals(SPEAR_PROXY)) {
+      root.addProperty("hand_animation_on_swap", false);
+      Path spears = staging.resolve(MODERN_OVERLAY_DIR + "/assets/" + VanillaAssets.NS + "/items/spear.json");
+      Files.createDirectories(spears.getParent());
+      Files.writeString(spears, GSON.toJson(root), StandardCharsets.UTF_8);
+    }
   }
 
   static JsonObject modelNode(String model) {

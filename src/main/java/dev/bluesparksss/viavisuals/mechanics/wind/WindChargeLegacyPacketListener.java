@@ -17,7 +17,6 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEn
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerExplosion;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnEntity;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
-import dev.bluesparksss.viavisuals.compat.RegistrySince;
 import dev.bluesparksss.viavisuals.item.ItemTranslator;
 import dev.bluesparksss.viavisuals.version.VersionManager;
 import io.github.retrooper.packetevents.util.SpigotConversionUtil;
@@ -28,6 +27,8 @@ import java.util.List;
 public final class WindChargeLegacyPacketListener implements PacketListener {
 
   private static final org.bukkit.Material WIND_CHARGE = org.bukkit.Material.matchMaterial("wind_charge");
+  // 1.20.3 and 1.20.4 know the entity, but explode it themselves too and push the player twice
+  private static final ProtocolVersion OWN_BURST_FIXED = ProtocolVersion.v1_20_5;
   private static final int NO_GRAVITY_INDEX = 5;
   private static final int SNOWBALL_ITEM_INDEX = 8;
   private static final double OUT_OF_RANGE = 100_000.0D;
@@ -58,7 +59,7 @@ public final class WindChargeLegacyPacketListener implements PacketListener {
     }
 
     if (event.getPacketType() == PacketType.Play.Server.SPAWN_ENTITY) {
-      if (!RegistrySince.get().isNative(RegistrySince.Kind.ENTITY, "wind_charge", proto)) {
+      if (proto.olderThan(OWN_BURST_FIXED)) {
         handleSpawnEntity(event, proto);
       }
       return;

@@ -16,6 +16,7 @@ import com.github.retrooper.packetevents.util.Vector3f;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEffect;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerParticle;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
+import dev.bluesparksss.viavisuals.compat.RegistrySince;
 import dev.bluesparksss.viavisuals.item.ItemTranslator;
 import dev.bluesparksss.viavisuals.version.VersionManager;
 import dev.bluesparksss.viavisuals.world.HeightWindow;
@@ -33,15 +34,23 @@ import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.logging.Level;
 
 public final class BlockEffects extends PacketListenerAbstract implements Listener {
 
   private static final int WORLD_EVENT_BREAK = 2001;
+  private static final int WORLD_EVENT_BREAK_SILENT = 2014;
+  private static final Map<Integer, String> EVENT_SOUNDS = Map.of(
+      1055, "block.icicle.land",
+      1056, "entity.zombie.converted_to_frostbite",
+      1057, "entity.frostbite.converted_to_zombie",
+      1058, "entity.drowned.converted_to_zombie");
   private static final int BURST = 28;
 
   private final JavaPlugin plugin;
@@ -72,7 +81,12 @@ public final class BlockEffects extends PacketListenerAbstract implements Listen
       return;
     }
     WrapperPlayServerEffect pkt = new WrapperPlayServerEffect(event);
-    if (pkt.getType() != WORLD_EVENT_BREAK) {
+    String eventSound = EVENT_SOUNDS.get(pkt.getType());
+    if (eventSound != null) {
+      eventSound(event, player, pkt, eventSound, proto.get());
+      return;
+    }
+    if (pkt.getType() != WORLD_EVENT_BREAK && pkt.getType() != WORLD_EVENT_BREAK_SILENT) {
       return;
     }
     BlockCatalog.Mapping map = catalog.mappingFor(pkt.getData(), proto.get());
@@ -85,7 +99,21 @@ public final class BlockEffects extends PacketListenerAbstract implements Listen
     User user = event.getUser();
     ProtocolVersion client = proto.get();
     event.getTasksAfterSend().add(() -> burst(user, map, at, client));
-    Bukkit.getScheduler().runTask(plugin, () -> sound(player, map, at, "break"));
+    if (pkt.getType() == WORLD_EVENT_BREAK) {
+      Bukkit.getScheduler().runTask(plugin, () -> sound(player, map, at, "break"));
+    }
+  }
+
+  private void eventSound(PacketSendEvent event, Player player, WrapperPlayServerEffect pkt, String key, ProtocolVersion client) {
+    if (RegistrySince.get().isNative(RegistrySince.Kind.SOUND, key, client)) {
+      return;
+    }
+    event.setCancelled(true);
+    var pos = pkt.getPosition();
+    Location at = new Location(player.getWorld(), pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+    SoundCategory category = key.startsWith("block.") ? SoundCategory.BLOCKS : SoundCategory.HOSTILE;
+    float pitch = 0.9f + ThreadLocalRandom.current().nextFloat() * 0.1f;
+    Bukkit.getScheduler().runTask(plugin, () -> player.playSound(at, "minecraft:" + key, category, 2.0f, pitch));
   }
 
   public void breakFeedback(Player player, int serverState, Location block) {

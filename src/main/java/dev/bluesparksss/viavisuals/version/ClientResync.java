@@ -54,7 +54,7 @@ public final class ClientResync {
     }
     List<Entity> hidden = new ArrayList<>();
     for (Entity ent : player.getNearbyEntities(ENTITY_RADIUS, ENTITY_RADIUS, ENTITY_RADIUS)) {
-      if (ent instanceof Player || ent.equals(player.getVehicle()) || !player.canSee(ent)) {
+      if (ent instanceof Player || !player.canSee(ent)) {
         continue;
       }
       player.hideEntity(plugin, ent);

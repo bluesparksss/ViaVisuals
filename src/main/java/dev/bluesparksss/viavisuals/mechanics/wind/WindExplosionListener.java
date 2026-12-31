@@ -34,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class WindExplosionListener implements Listener {
 
   private static final Material MACE = Material.matchMaterial("mace");
+  private static final Material CHARGE = Material.matchMaterial("wind_charge");
 
   private final WindExplosionEffects effects;
   private final Map<Long, Long> receTic = new ConcurrentHashMap<>();
@@ -120,12 +121,16 @@ public final class WindExplosionListener implements Listener {
         .map(proto -> proto.olderThan(ProtocolVersion.v1_20_5)).orElse(false);
     User user = noItem ? PacketEvents.getAPI().getPlayerManager().getUser(thrower) : null;
     if (user != null) {
+      boolean left = thrower.getInventory().getItemInMainHand().getType() != CHARGE
+          && thrower.getInventory().getItemInOffHand().getType() == CHARGE;
       if (PacketEvents.getAPI().getServerManager().getVersion().isNewerThanOrEquals(ServerVersion.V_26_3)) {
-        user.sendPacket(new WrapperPlayServerSwingAnimation(thrower.getEntityId(), InteractionHand.MAIN_HAND,
+        user.sendPacket(new WrapperPlayServerSwingAnimation(thrower.getEntityId(),
+            left ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND,
             new ItemSwingAnimation(ItemSwingAnimation.Type.WHACK, 6)));
       } else {
         user.sendPacket(new WrapperPlayServerEntityAnimation(thrower.getEntityId(),
-            WrapperPlayServerEntityAnimation.EntityAnimationType.SWING_MAIN_ARM));
+            left ? WrapperPlayServerEntityAnimation.EntityAnimationType.SWING_OFF_HAND
+                : WrapperPlayServerEntityAnimation.EntityAnimationType.SWING_MAIN_ARM));
       }
     }
   }

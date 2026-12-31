@@ -8,7 +8,6 @@ import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.wrapper.PacketWrapper;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata;
-import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityTeleport;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnEntity;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import dev.bluesparksss.viavisuals.display.ProxyEntities;
@@ -131,7 +130,7 @@ public final class NameTags {
         tag.x = x;
         tag.y = y;
         tag.z = z;
-        out.add(new WrapperPlayServerEntityTeleport(tag.id, new Vector3d(x, tagY(tag, y), z), 0f, 0f, false));
+        out.add(ProxyEntities.place(tag.id, new Vector3d(x, tagY(tag, y), z)));
       }
       ProxyEntities.send(user, out);
     }

@@ -16,6 +16,7 @@ import com.github.retrooper.packetevents.protocol.world.chunk.HeightmapType;
 import com.github.retrooper.packetevents.protocol.world.chunk.LightData;
 import com.github.retrooper.packetevents.protocol.world.chunk.TileEntity;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
+import com.github.retrooper.packetevents.protocol.vector.positionpath.LinearPositionPath;
 import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.util.Vector3i;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientGenerateStructure;
@@ -216,8 +217,12 @@ public final class HeightShiftListener extends PacketListenerAbstract {
       }
     } else if (type == PacketType.Play.Server.ENTITY_POSITION_SYNC) {
       WrapperPlayServerEntityPositionSync pkt = new WrapperPlayServerEntityPositionSync(event);
-      EntityPositionData val = pkt.getValues();
-      pkt.setValues(new EntityPositionData(down(val.getPosition(), lo), val.getDeltaMovement(), val.getYaw(), val.getPitch()));
+      if (FROM_26_3) {
+        pkt.setPosition(new LinearPositionPath(down(pkt.getPosition().getEndPosition(), lo)));
+      } else {
+        EntityPositionData val = pkt.getValues();
+        pkt.setValues(new EntityPositionData(down(val.getPosition(), lo), val.getDeltaMovement(), val.getYaw(), val.getPitch()));
+      }
     } else if (type == PacketType.Play.Server.VEHICLE_MOVE) {
       WrapperPlayServerVehicleMove pkt = new WrapperPlayServerVehicleMove(event);
       pkt.setPosition(down(pkt.getPosition(), lo));
@@ -233,7 +238,7 @@ public final class HeightShiftListener extends PacketListenerAbstract {
     event.markForReEncode(true);
   }
 
-  private static final boolean CONFIRM_CARRIES_POSITION =
+  private static final boolean FROM_26_3 =
       PacketEvents.getAPI().getServerManager().getVersion().isNewerThanOrEquals(ServerVersion.V_26_3);
 
   @Override
@@ -252,7 +257,7 @@ public final class HeightShiftListener extends PacketListenerAbstract {
         event.setCancelled(true);
         return;
       }
-      if (!CONFIRM_CARRIES_POSITION) {
+      if (!FROM_26_3) {
         return;
       }
     }

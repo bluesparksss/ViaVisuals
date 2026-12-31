@@ -53,6 +53,39 @@ final class AnimatedPackGenerator {
   private final Consumer<String> logger;
   private final Map<String, JsonObject> rigs = new HashMap<>();
   private final Set<String> usedRigs = new TreeSet<>();
+
+  /** Neck of an armor stand above its feet, full size and small; a small stand wears its helmet at 0.7. */
+  private static final double NECK = 1.501 - 1.0 / 16;
+  private static final double SMALL_NECK = 1.501 - 0.03125 - 0.7 * (1 + 1.0 / 16);
+  private static final double SMALL = 0.7;
+  /** Units of a head display translation per block: CustomHeadLayer draws the item at 0.625. */
+  private static final double UNITS = 16 / 0.625;
+  /** CustomHeadLayer raises the item a quarter block above the neck. */
+  private static final double RAISED = 0.25 * UNITS;
+  private static final double MAX_UNITS = 80;
+
+  /**
+   * Old clients hide an armor stand when the block around its feet leaves the screen. Limbs right below their own rider
+   * would vanish, so those stands stand higher (and further forward, a camel's rider sits in front of the pivot of its
+   * body) and the model hangs lower. Blocks to the right, up and to the front.
+   */
+  private static double[] standShift(String entityId, String rigModel, String path) {
+    if (entityId.equals("nautilus") || entityId.equals("zombie_nautilus")) {
+      return new double[] {0, 1.2, 0};
+    }
+    if (!entityId.startsWith("camel") || rigModel.endsWith("babyModel") || path.endsWith("_ear")) {
+      return new double[3];
+    }
+    if (path.startsWith("/body/head")) {
+      return new double[] {0, 1.9, 0};
+    }
+    return switch (path) {
+      case "/body", "/body/saddle" -> new double[] {0, 1.0, 1.1};
+      case "/body/hump" -> new double[] {0, 1.0, 0.55};
+      default -> new double[] {0, 0.5, 0};
+    };
+  }
+
   private final Map<String, int[]> modelCache = new HashMap<>();
   private final JsonObject entities = new JsonObject();
   private int allocatedNormal;
@@ -87,6 +120,9 @@ final class AnimatedPackGenerator {
     }
     try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
       JsonObject doc = JsonParser.parseReader(reader).getAsJsonObject();
+      if (isEquipment(model)) {
+        centreCovers(doc);
+      }
       rigs.put(model, doc);
       return doc;
     }
@@ -158,6 +194,13 @@ final class AnimatedPackGenerator {
       if (layerRig == null) {
         continue;
       }
+      boolean equipment = isEquipment(layer.rigModel());
+      if (equipment) {
+        graft(rig, layerRig);
+        baseNodes.clear();
+        collect(rig.getAsJsonObject("root"), "", baseNodes);
+        restScales(rig.getAsJsonObject("root"), "", 1.0, rests);
+      }
       Map<String, JsonObject> layerNodes = new LinkedHashMap<>();
       collect(layerRig.getAsJsonObject("root"), "", layerNodes);
       for (Map.Entry<String, JsonObject> ent : layerNodes.entrySet()) {
@@ -173,9 +216,13 @@ final class AnimatedPackGenerator {
           }
           continue;
         }
-        JsonArray elements = elementsByBone.computeIfAbsent(ent.getKey(), k -> new JsonArray());
-        VanillaGeometry.appendElements(elements, VanillaGeometry.cubesOfNode(raw, ent.getKey()),
+        JsonArray added = new JsonArray();
+        VanillaGeometry.appendElements(added, VanillaGeometry.cubesOfNode(raw, ent.getKey()),
             VanillaGeometry.Space.BONE, layer.texVar(), layer.inflate(), null);
+        if (equipment) {
+          VanillaGeometry.dropTransparent(added, host.stagedTextures(texMap));
+        }
+        added.forEach(elementsByBone.computeIfAbsent(ent.getKey(), k -> new JsonArray())::add);
       }
     }
     if (elementsByBone.isEmpty()) {
@@ -190,29 +237,8 @@ final class AnimatedPackGenerator {
       }
       VanillaGeometry.addBackFaces(elements, host.stagedTextures(texMap));
       double rest = rests.getOrDefault(ent.getKey(), 1.0);
-      double fit = fitForStand(elements, rest);
-      String sig = sha1((rigModel + "|" + ent.getKey() + "|" + elements + "|" + texMap).getBytes(StandardCharsets.UTF_8))
-          .substring(0, 14);
-      int[] ids = modelCache.get(sig);
-      if (ids == null) {
-        int[] normal = allocate(false);
-        int[] hurt = allocate(true);
-        String ref = VanillaAssets.NS + ":" + MODEL_DIR + "/" + sig;
-        assets.writeModel(ref, model(elements, texMap, fit, rest));
-        assets.writeModel(ref + "_h", model(elements, hurtTex, fit, rest));
-        host.overrides().add(new EntityPackGenerator.Override(PROXIES.get(normal[0]), normal[1], ref, false));
-        host.overrides().add(new EntityPackGenerator.Override(PROXIES.get(hurt[0]), hurt[1], ref + "_h", false));
-        ids = new int[] {normal[0], normal[1], hurt[0], hurt[1], Float.floatToIntBits((float) fit)};
-        modelCache.put(sig, ids);
-        bones++;
-      }
-      JsonArray rec = new JsonArray();
-      rec.add(ids[0]);
-      rec.add(ids[1]);
-      rec.add(ids[2]);
-      rec.add(ids[3]);
-      rec.add(Float.intBitsToFloat(ids[4]));
-      boneOut.add(ent.getKey(), rec);
+      boneOut.add(ent.getKey(), limb(rigModel + "|" + ent.getKey(), elements, texMap, hurtTex, rest,
+          standShift(entityId, rigModel, ent.getKey())));
     }
     JsonObject app = new JsonObject();
     app.addProperty("rig", rigModel);
@@ -220,13 +246,273 @@ final class AnimatedPackGenerator {
       app.addProperty("frameY", frameY);
     }
     app.add("bones", boneOut);
+    if (entityId.equals("happy_ghast") && !rigModel.endsWith("babyModel")) {
+      app.add("stands", ghastBody(rigModel, layers, texMap, hurtTex, rests.get(GHAST_BODY.get(0)), frameY));
+    }
     usedRigs.add(rigModel);
     for (Layer layer : layers) {
-      usedRigs.add(layer.rigModel());
+      if (!isEquipment(layer.rigModel())) {
+        usedRigs.add(layer.rigModel());
+      }
     }
     JsonObject entity = entities.has(entityId) ? entities.getAsJsonObject(entityId) : new JsonObject();
     entities.add(entityId, entity);
     entity.add(key, app);
+  }
+
+  private JsonArray limb(String name, JsonArray elements, JsonObject texMap, JsonObject hurtTex, double rest, double[] shift)
+      throws IOException {
+    boolean small = fitForStand(elements.deepCopy(), rest, true) >= needed(rest, true);
+    double[] hang = {-shift[0], -shift[1], -shift[2]};
+    return register(name, elements, texMap, hurtTex, rest, small, shift, hang);
+  }
+
+  /**
+   * Writes a limb and its hurt twin; returns {proxy, cmd, hurt proxy, hurt cmd, fit, small stand, neck x, y, z}.
+   * {@code neck}: where the stand's neck goes, seen from the part; {@code hang}: the middle of the model seen from the neck.
+   */
+  private JsonArray register(String name, JsonArray elements, JsonObject texMap, JsonObject hurtTex, double rest, boolean small,
+                             double[] neck, double[] hang) throws IOException {
+    double fit = fitForStand(elements, rest, small);
+    String sig = sha1((name + "|" + elements + "|" + texMap + "|" + small + java.util.Arrays.toString(hang))
+        .getBytes(StandardCharsets.UTF_8)).substring(0, 14);
+    int[] ids = modelCache.get(sig);
+    if (ids == null) {
+      int[] normal = allocate(false);
+      int[] hurt = allocate(true);
+      String ref = VanillaAssets.NS + ":" + MODEL_DIR + "/" + sig;
+      assets.writeModel(ref, model(elements, texMap, fit, rest, small, hang));
+      assets.writeModel(ref + "_h", model(elements, hurtTex, fit, rest, small, hang));
+      host.overrides().add(new EntityPackGenerator.Override(PROXIES.get(normal[0]), normal[1], ref, false));
+      host.overrides().add(new EntityPackGenerator.Override(PROXIES.get(hurt[0]), hurt[1], ref + "_h", false));
+      ids = new int[] {normal[0], normal[1], hurt[0], hurt[1]};
+      modelCache.put(sig, ids);
+      bones++;
+    }
+    return record(ids, fit, small, neck);
+  }
+
+  private static JsonArray record(int[] ids, double fit, boolean small, double[] neck) {
+    JsonArray rec = new JsonArray();
+    for (int id : ids) {
+      rec.add(id);
+    }
+    rec.add((float) fit);
+    rec.add(small ? 1 : 0);
+    for (int i = 0; i < 3 && (neck[0] != 0 || neck[1] != 0 || neck[2] != 0); i++) {
+      rec.add(Math.round(neck[i] * 10000) / 10000.0);
+    }
+    return rec;
+  }
+
+  private static final List<String> GHAST_BODY = List.of("/body", "/harness", "/goggles");
+  /** EntityTypes.HAPPY_GHAST passengerAttachments (x, z) and the eyes of a player on them. */
+  private static final double[][] GHAST_SEATS = {{0, 1.7}, {-1.7, 0}, {0, -1.7}, {1.7, 0}};
+  private static final double GHAST_EYES = 4.0 - 0.6 + 1.62;
+  private static final double BELOW_EYES = 0.3;
+  /** Feet of the stands of a body, seen from the feet of the ghast; one of them is on the screen whenever the body is. */
+  private static final double[][] GHAST_STANDS = {{0, 3.6, 0}, {-1.5, 3.4, -1.5}, {1.5, 3.4, -1.5}, {-1.5, 3.4, 1.5}, {1.5, 3.4, 1.5},
+      {-1.5, 0.6, -1.5}, {1.5, 0.6, -1.5}, {-1.5, 0.6, 1.5}, {1.5, 0.6, 1.5}};
+  /** Each body is a little larger (pixels) than the next one, so two of them never fight for the same pixel. */
+  private static final double SHELL = 0.016;
+
+  /**
+   * Body, harness and goggles of a happy ghast do not move against each other, so clients without displays get them as one
+   * model: on stands of their own they shake against each other in every turn. One stand leaves the screen long before four
+   * blocks of ghast do, so several stands wear the same whole body. For a rider the camera has a fixed place on the ghast:
+   * a stand right there is never hidden.
+   */
+  private JsonObject ghastBody(String rigModel, List<Layer> layers, JsonObject texMap, JsonObject hurtTex, double rest,
+                               double frameY) throws IOException {
+    JsonObject root = rig(rigModel).getAsJsonObject("root");
+    double middle = frameY - (root.getAsJsonArray("pose").get(1).getAsDouble()
+        + part(rigModel, GHAST_BODY.get(0)).getAsJsonArray("pose").get(1).getAsDouble() * rest) / 16;
+    JsonArray pieces = new JsonArray();
+    for (int i = 0; i < GHAST_STANDS.length; i++) {
+      double[] feet = GHAST_STANDS[i];
+      double[] neck = {feet[0], feet[1] - middle + NECK, feet[2]};
+      double grow = (GHAST_STANDS.length - 1 - i) * SHELL;
+      JsonArray looks = new JsonArray();
+      for (boolean ridden : new boolean[] {false, true}) {
+        looks.add(ghastLimb("body" + i, ghastCubes(rigModel, layers, texMap, ridden, grow), texMap, hurtTex, rest, neck));
+      }
+      pieces.add(looks);
+    }
+    JsonArray riders = new JsonArray();
+    for (double[] seat : GHAST_SEATS) {
+      double[] neck = {seat[0], GHAST_EYES - BELOW_EYES - middle + NECK, seat[1]};
+      JsonArray looks = new JsonArray();
+      looks.add(ghastLimb("rider", ghastCubes(rigModel, layers, texMap, true, 0), texMap, hurtTex, rest, neck));
+      riders.add(looks);
+    }
+    JsonObject out = new JsonObject();
+    JsonArray covers = new JsonArray();
+    GHAST_BODY.forEach(covers::add);
+    out.add("covers", covers);
+    out.addProperty("on", GHAST_BODY.get(0));
+    out.addProperty("flag", "isRidden");
+    out.add("pieces", pieces);
+    out.add("riders", riders);
+    return out;
+  }
+
+  private JsonObject part(String rigModel, String path) throws IOException {
+    JsonObject rig = rig(rigModel);
+    if (rig == null) {
+      return null;
+    }
+    Map<String, JsonObject> nodes = new LinkedHashMap<>();
+    collect(rig.getAsJsonObject("root"), "", nodes);
+    return nodes.get(path);
+  }
+
+  private static double[] pose(JsonObject rig, String path, JsonObject node, boolean ridden) {
+    double[] pose = new double[6];
+    for (int i = 0; i < 6; i++) {
+      pose[i] = node.getAsJsonArray("pose").get(i).getAsDouble();
+    }
+    if (ridden && rig.has("flags") && rig.get("flags").isJsonObject() && rig.getAsJsonObject("flags").has("isRidden")) {
+      JsonObject moves = rig.getAsJsonObject("flags").getAsJsonObject("isRidden").getAsJsonObject("values")
+          .getAsJsonObject("true").getAsJsonObject("d");
+      if (moves.has(path)) {
+        moves.getAsJsonObject(path).entrySet().forEach(e -> pose[Integer.parseInt(e.getKey())] += e.getValue().getAsDouble());
+      }
+    }
+    return pose;
+  }
+
+  /** The elements of body, harness and goggles in the space of the body. */
+  private JsonArray ghastCubes(String rigModel, List<Layer> layers, JsonObject texMap, boolean ridden, double grow)
+      throws IOException {
+    List<Layer> all = new ArrayList<>();
+    all.add(new Layer(rigModel, "#0", 0));
+    all.addAll(layers);
+    double[] body = pose(rig(rigModel), GHAST_BODY.get(0), part(rigModel, GHAST_BODY.get(0)), false);
+    JsonArray elements = new JsonArray();
+    for (Layer layer : all) {
+      for (String path : GHAST_BODY) {
+        JsonObject node = part(layer.rigModel(), path);
+        if (node == null || node.getAsJsonArray("cubes").isEmpty()) {
+          continue;
+        }
+        JsonArray cubes = CubeCuts.moved(node.getAsJsonArray("cubes"), pose(rig(layer.rigModel()), path, node, ridden), body);
+        JsonArray added = new JsonArray();
+        VanillaGeometry.appendElements(added, VanillaGeometry.cubesOfNode(cubes, path), VanillaGeometry.Space.BONE,
+            layer.texVar(), layer.inflate() + grow, null);
+        if (isEquipment(layer.rigModel())) {
+          VanillaGeometry.dropTransparent(added, host.stagedTextures(texMap));
+        }
+        elements.addAll(added);
+      }
+    }
+    VanillaGeometry.addBackFaces(elements, host.stagedTextures(texMap));
+    return elements;
+  }
+
+  private JsonArray ghastLimb(String name, JsonArray elements, JsonObject texMap, JsonObject hurtTex, double rest, double[] neck)
+      throws IOException {
+    double[] hang = {-neck[0], -neck[1], -neck[2]};
+    // a display can only be moved by 80 units, the rest goes into the model
+    double more = Math.min(0, hang[1] + (MAX_UNITS - RAISED) / UNITS);
+    hang[1] -= more;
+    VanillaGeometry.translate(elements, 0, more * 16 / rest, 0);
+    return register(name, elements, texMap, hurtTex, rest, false, neck, hang);
+  }
+
+  /**
+   * A cover as large as the harness (64 px) that hangs from its edge exceeds what an armor stand head can show, so its
+   * pivot moves to the middle. Only for parts that never turn.
+   */
+  private static void centreCovers(JsonObject rig) {
+    for (JsonElement kid : rig.getAsJsonObject("root").getAsJsonArray("children")) {
+      JsonObject node = kid.getAsJsonObject();
+      if (!node.get("name").getAsString().equals("harness")) {
+        continue;
+      }
+      double low = Double.MAX_VALUE;
+      double high = -Double.MAX_VALUE;
+      for (JsonArray vertex : vertices(node)) {
+        low = Math.min(low, vertex.get(1).getAsDouble());
+        high = Math.max(high, vertex.get(1).getAsDouble());
+      }
+      double middle = (low + high) / 2;
+      for (JsonArray vertex : vertices(node)) {
+        vertex.set(1, new com.google.gson.JsonPrimitive(vertex.get(1).getAsDouble() - middle));
+      }
+      for (String field : List.of("rest", "pose")) {
+        JsonArray at = node.getAsJsonArray(field);
+        at.set(1, new com.google.gson.JsonPrimitive(at.get(1).getAsDouble() + middle * 16));
+      }
+    }
+  }
+
+  private static List<JsonArray> vertices(JsonObject node) {
+    List<JsonArray> out = new ArrayList<>();
+    for (JsonElement cube : node.getAsJsonArray("cubes")) {
+      for (JsonElement polygon : cube.getAsJsonObject().getAsJsonArray("polygons")) {
+        polygon.getAsJsonObject().getAsJsonArray("vertices").forEach(vertex -> out.add(vertex.getAsJsonArray()));
+      }
+    }
+    return out;
+  }
+
+  static boolean isEquipment(String model) {
+    return model.contains("/equip_");
+  }
+
+  /**
+   * Adds the parts only the equipment model has (harness, saddle, reins) to the base rig, together with the
+   * flags that move or show them. The new nodes own no cubes, so other appearances of the rig stay as they are.
+   */
+  private static void graft(JsonObject rig, JsonObject layerRig) {
+    if (!graftNode(rig.getAsJsonObject("root"), layerRig.getAsJsonObject("root")) || !layerRig.has("flags")) {
+      return;
+    }
+    if (!rig.has("flags") || !rig.get("flags").isJsonObject()) {
+      rig.add("flags", new JsonObject());
+    }
+    JsonObject flags = rig.getAsJsonObject("flags");
+    for (Map.Entry<String, JsonElement> flag : layerRig.getAsJsonObject("flags").entrySet()) {
+      if (!flags.has(flag.getKey())) {
+        flags.add(flag.getKey(), flag.getValue().deepCopy());
+        continue;
+      }
+      JsonObject have = flags.getAsJsonObject(flag.getKey()).getAsJsonObject("values");
+      for (Map.Entry<String, JsonElement> val : flag.getValue().getAsJsonObject().getAsJsonObject("values").entrySet()) {
+        if (!have.has(val.getKey())) {
+          have.add(val.getKey(), val.getValue().deepCopy());
+          continue;
+        }
+        JsonObject mine = have.getAsJsonObject(val.getKey());
+        for (String field : List.of("d", "vis")) {
+          JsonObject to = mine.has(field) ? mine.getAsJsonObject(field) : new JsonObject();
+          val.getValue().getAsJsonObject().getAsJsonObject(field).entrySet().forEach(e -> to.add(e.getKey(), e.getValue()));
+          mine.add(field, to);
+        }
+      }
+    }
+  }
+
+  private static boolean graftNode(JsonObject base, JsonObject layer) {
+    boolean added = false;
+    JsonArray kids = base.getAsJsonArray("children");
+    Map<String, JsonObject> byName = new LinkedHashMap<>();
+    for (JsonElement kid : kids) {
+      byName.put(kid.getAsJsonObject().get("name").getAsString(), kid.getAsJsonObject());
+    }
+    for (JsonElement kid : layer.getAsJsonArray("children")) {
+      JsonObject node = kid.getAsJsonObject();
+      JsonObject mine = byName.get(node.get("name").getAsString());
+      if (mine != null) {
+        added |= graftNode(mine, node);
+      } else {
+        JsonObject copy = node.deepCopy();
+        stripCubes(copy);
+        kids.add(copy);
+        added = true;
+      }
+    }
+    return added;
   }
 
   /**
@@ -288,22 +574,18 @@ final class AnimatedPackGenerator {
         }
       }
       double rest = rests.getOrDefault(ent.getKey(), 1.0);
-      double fit = fitForStand(elements, rest);
+      boolean small = fitForStand(elements.deepCopy(), rest, true) >= needed(rest, true);
+      double fit = fitForStand(elements, rest, small);
       int cmd = TINT_CMD_BASE + tintBones++;
       String sig = sha1((rigModel + "|" + ent.getKey() + "|" + partKey + "|" + elements).getBytes(StandardCharsets.UTF_8))
           .substring(0, 14);
       String ref = VanillaAssets.NS + ":" + MODEL_DIR + "/t_" + sig;
-      assets.writeModel(ref, model(elements, texMap, fit, rest));
-      assets.writeModel(ref + "_h", model(elements, hurtTex, fit, rest));
+      assets.writeModel(ref, model(elements, texMap, fit, rest, small, new double[3]));
+      assets.writeModel(ref + "_h", model(elements, hurtTex, fit, rest, small, new double[3]));
       host.overrides().add(new EntityPackGenerator.Override(TINT_PROXY, cmd, ref, true));
       host.overrides().add(new EntityPackGenerator.Override(TINT_PROXY, cmd + EntityPackGenerator.HURT_OFFSET, ref + "_h", true));
-      JsonArray rec = new JsonArray();
-      rec.add(PROXIES.size());
-      rec.add(cmd);
-      rec.add(PROXIES.size());
-      rec.add(cmd + EntityPackGenerator.HURT_OFFSET);
-      rec.add((float) fit);
-      boneOut.add(ent.getKey(), rec);
+      boneOut.add(ent.getKey(), record(new int[] {PROXIES.size(), cmd, PROXIES.size(), cmd + EntityPackGenerator.HURT_OFFSET},
+          fit, small, new double[3]));
     }
     if (boneOut.isEmpty()) {
       return;
@@ -327,16 +609,20 @@ final class AnimatedPackGenerator {
    * model can be scaled by at most 4, so a limb whose renderer scale is large (happy ghast 4) is drawn bigger in
    * the model instead.
    */
-  private static double fitForStand(JsonArray elements, double rest) {
+  private static double fitForStand(JsonArray elements, double rest, boolean small) {
     double fit = VanillaGeometry.fitAroundCenter(elements);
-    double needed = 0.4 * rest;
+    double needed = needed(rest, small);
     if (fit < needed) {
-      fit *= VanillaGeometry.growAroundCenter(elements, needed / fit);
+      fit *= VanillaGeometry.growAroundCenter(elements, needed / fit * 1.0001);
     }
     return fit;
   }
 
-  private static JsonObject model(JsonArray elements, JsonObject texMap, double fit, double rest) {
+  private static double needed(double rest, boolean small) {
+    return 0.4 * rest / (small ? SMALL : 1);
+  }
+
+  private static JsonObject model(JsonArray elements, JsonObject texMap, double fit, double rest, boolean small, double[] hang) {
     JsonObject model = new JsonObject();
     JsonObject textures = texMap.deepCopy();
     textures.addProperty("particle", texMap.get("0").getAsString());
@@ -348,13 +634,14 @@ final class AnimatedPackGenerator {
     fixed.add("translation", VanillaGeometry.vec(0, 0, 0));
     fixed.add("scale", VanillaGeometry.vec(1, 1, 1));
     display.add("fixed", fixed);
-    // armor-stand helmet (clients without displays): the limb's pivot, the item centre, sits on the stand's neck
-    // (CustomHeadLayer raises the item 0.25 blocks at scale 0.625, hence -6.4 units); 1.6 makes the scale 1.0, and
-    // the part's rest scale (the renderer's own scale) rides on it because a stand cannot take the solved scale
-    double headScale = Math.min(4.0, 1.6 * rest / fit);
+    // armor-stand helmet (clients without displays): 1.6 makes the scale 1.0, and the part's rest scale (the renderer's
+    // own scale) rides on it because a stand cannot take the solved scale
+    double size = small ? SMALL : 1;
+    double headScale = Math.min(4.0, 1.6 * rest / fit / size);
+    double units = UNITS / size;
     JsonObject head = new JsonObject();
     head.add("rotation", VanillaGeometry.vec(0, 180, 0));
-    head.add("translation", VanillaGeometry.vec(0, -6.4, 0));
+    head.add("translation", VanillaGeometry.vec(-hang[0] * units, hang[1] * units - RAISED, -hang[2] * units));
     head.add("scale", VanillaGeometry.vec(headScale, headScale, headScale));
     display.add("head", head);
     model.add("display", display);

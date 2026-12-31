@@ -56,7 +56,7 @@ def tile_origin(index):
 def armor_texture(base, layer):
     if base == "copper":
         sub = "humanoid" if layer == 1 else "humanoid_leggings"
-        return vanilla_cache.assets("26.3") / "textures" / "entity" / "equipment" / sub / "copper.png"
+        return vanilla_cache.assets("26.4.1") / "textures" / "entity" / "equipment" / sub / "copper.png"
     return vanilla_cache.assets("1.20.4") / "textures" / "models" / "armor" / f"{base}_layer_{layer}.png"
 
 
@@ -304,7 +304,7 @@ def build_icons():
     for base in BASES:
         if base == "copper":
             for slot in SLOTS:
-                Image.open(vanilla_cache.assets("26.3") / "textures" / "item" / f"copper_{slot}.png").save(
+                Image.open(vanilla_cache.assets("26.4.1") / "textures" / "item" / f"copper_{slot}.png").save(
                     textures / f"base_copper_{slot}.png")
     entries = []
     for slot in SLOTS:
@@ -344,7 +344,7 @@ def build_copper_equipment():
     for sub in ("humanoid", "humanoid_leggings"):
         dst = ns / "textures" / "entity" / "equipment" / sub
         dst.mkdir(parents=True, exist_ok=True)
-        Image.open(vanilla_cache.assets("26.3") / "textures" / "entity" / "equipment" / sub / "copper.png").convert("RGBA").save(dst / "copper.png")
+        Image.open(vanilla_cache.assets("26.4.1") / "textures" / "entity" / "equipment" / sub / "copper.png").convert("RGBA").save(dst / "copper.png")
 
 
 def main():

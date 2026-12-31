@@ -14,6 +14,7 @@ import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPl
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientUseItem;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import dev.bluesparksss.viavisuals.version.VersionManager;
+import dev.bluesparksss.viavisuals.world.HeightWindow;
 import io.github.retrooper.packetevents.util.SpigotConversionUtil;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -124,9 +125,12 @@ public final class CarrierUse extends PacketListenerAbstract implements Listener
     return (name.endsWith("_TRAPDOOR") || name.endsWith("_DOOR") || name.endsWith("_FENCE_GATE")) && !name.startsWith("IRON_");
   }
 
+  /** The packet passes the height window again, so it needs the height the client sees. */
   private static void place(Player player, Click click) {
+    HeightWindow.Frame frame = HeightWindow.frame(PacketEvents.getAPI().getPlayerManager().getUser(player));
+    Vector3i pos = frame == null ? click.pos() : click.pos().subtract(0, frame.inLo(), 0);
     PacketEvents.getAPI().getPlayerManager().receivePacket(player, new WrapperPlayClientPlayerBlockPlacement(
-        InteractionHand.OFF_HAND, click.pos(), click.face(), click.cursor(),
+        InteractionHand.OFF_HAND, pos, click.face(), click.cursor(),
         com.github.retrooper.packetevents.protocol.item.ItemStack.EMPTY, click.inside(), click.seq()));
   }
 

@@ -48,6 +48,24 @@ final class Images {
     return out;
   }
 
+  /** Lighter without changing the hue: a pixel stops where its strongest channel is full. */
+  static BufferedImage lighten(BufferedImage src, double factor) {
+    BufferedImage out = copy(src);
+    for (int y = 0; y < out.getHeight(); y++) {
+      for (int x = 0; x < out.getWidth(); x++) {
+        int argb = out.getRGB(x, y);
+        int rgb = 0;
+        int top = Math.max((argb >> 16) & 0xFF, Math.max((argb >> 8) & 0xFF, argb & 0xFF));
+        double gain = Math.min(factor, 255.0 / Math.max(1, top));
+        for (int shift = 16; shift >= 0; shift -= 8) {
+          rgb |= (int) Math.min(255, Math.round(((argb >> shift) & 0xFF) * gain)) << shift;
+        }
+        out.setRGB(x, y, (argb & 0xFF000000) | rgb);
+      }
+    }
+    return out;
+  }
+
   /** Alpha-composites {@code top} over {@code base}, scaling top to the base size when needed. */
   static BufferedImage over(BufferedImage base, BufferedImage top) {
     BufferedImage out = copy(base);

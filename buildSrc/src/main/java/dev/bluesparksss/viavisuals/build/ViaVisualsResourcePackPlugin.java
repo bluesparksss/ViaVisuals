@@ -70,7 +70,7 @@ public final class ViaVisualsResourcePackPlugin implements Plugin<Project> {
 
   private static VanillaCache cache(Project project) {
     return new VanillaCache(project.getProjectDir().toPath().resolve(".vanilla-cache"),
-        prop(project, "viavisuals.vanillaVersion", "26.3"), msg -> project.getLogger().lifecycle(msg));
+        prop(project, "viavisuals.vanillaVersion", "26.4.1"), msg -> project.getLogger().lifecycle(msg));
   }
 
   private static String prop(Project project, String key, String fallback) {

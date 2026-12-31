@@ -108,6 +108,18 @@ final class BlockPackGenerator {
       for (String name : List.of("attached", "disarmed", "east", "north", "powered", "south", "west")) {
         props.put(name, bools);
       }
+    } else if ("frosted_ice".equals(block)) {
+      props.put("age", List.of("0", "1", "2", "3"));
+    } else if ("cactus".equals(block)) {
+      props.put("age", java.util.stream.IntStream.range(0, 16).mapToObj(String::valueOf).toList());
+    } else if (block.endsWith("_slab")) {
+      props.put("type", List.of("top", "bottom", "double"));
+      props.put("waterlogged", bools);
+    } else if ("campfire".equals(block)) {
+      props.put("facing", List.of("north", "south", "west", "east"));
+      props.put("lit", bools);
+      props.put("signal_fire", bools);
+      props.put("waterlogged", bools);
     } else {
       props.put("distance", List.of("1", "2", "3", "4", "5", "6", "7"));
       props.put("persistent", bools);
@@ -120,6 +132,10 @@ final class BlockPackGenerator {
    * ("Overlapping definition"), so the legacy base cannot simply be overridden by later keys.
    */
   private void writeCarrier(String block, JsonObject carriers) throws IOException {
+    if ("chorus_plant".equals(block)) {
+      writeChorusPlant();
+      return;
+    }
     JsonObject legacy = readJson(legacyBlockstates.resolve(block + ".json")).getAsJsonObject("variants");
     Map<String, List<String>> props = carrierProperties(block);
     List<Map<String, String>> states = new ArrayList<>();
@@ -165,6 +181,31 @@ final class BlockPackGenerator {
     Files.writeString(dst, GSON.toJson(root), StandardCharsets.UTF_8);
   }
 
+  /** A chorus plant with nothing below and beside it cannot exist: that state draws nothing. */
+  private void writeChorusPlant() throws IOException {
+    JsonObject root = readJson(legacyBlockstates.resolve("chorus_plant.json"));
+    JsonArray grown = new JsonArray();
+    for (String side : List.of("down", "east", "north", "south", "west")) {
+      JsonObject has = new JsonObject();
+      has.addProperty(side, "true");
+      grown.add(has);
+    }
+    JsonObject any = new JsonObject();
+    any.add("OR", grown);
+    for (JsonElement el : root.getAsJsonArray("multipart")) {
+      JsonObject part = el.getAsJsonObject();
+      JsonArray both = new JsonArray();
+      both.add(part.get("when"));
+      both.add(any);
+      JsonObject when = new JsonObject();
+      when.add("AND", both);
+      part.add("when", when);
+    }
+    Path dst = assets.stagingRoot().resolve("assets/minecraft/blockstates/chorus_plant.json");
+    Files.createDirectories(dst.getParent());
+    Files.writeString(dst, GSON.toJson(root), StandardCharsets.UTF_8);
+  }
+
   private String portableModel(String ref) throws IOException {
     if (!"minecraft".equals(VanillaAssets.namespace(ref))) {
       return ref;
@@ -204,12 +245,20 @@ final class BlockPackGenerator {
    * would otherwise sit inside (or beside) the fallback block's own model.
    */
   private static final String HIDDEN_MODEL = VanillaAssets.NS + ":block_display/hidden";
+  private static final String HIDDEN_TEXTURE = "block/hidden";
 
-  /** A model that draws nothing: carriers of blocks that an entity draws on their own. */
+  /**
+   * A model that draws nothing: carriers of blocks that an entity draws on their own. Its particle texture is transparent
+   * because More Culling up to 1.18.2 takes an opaque one for a solid block and leaves out the faces around it.
+   */
   private void writeHiddenModel() throws IOException {
     JsonObject model = new JsonObject();
     JsonObject textures = new JsonObject();
-    textures.addProperty("particle", "minecraft:block/stone");
+    Path clear = assets.stagingRoot().resolve("assets/" + VanillaAssets.NS + "/textures/" + HIDDEN_TEXTURE + ".png");
+    Files.createDirectories(clear.getParent());
+    javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB), "png",
+        clear.toFile());
+    textures.addProperty("particle", VanillaAssets.NS + ":" + HIDDEN_TEXTURE);
     model.add("textures", textures);
     model.add("elements", new JsonArray());
     assets.writeModel(HIDDEN_MODEL, model);
@@ -280,7 +329,10 @@ final class BlockPackGenerator {
       }
     } else {
       JsonObject merged = mergeParts(disp.getAsJsonArray("parts"), disp.has("tint") ? disp.getAsJsonObject("tint") : null);
-      inflate(merged.getAsJsonArray("elements"));
+      lightenUnshaded(merged.getAsJsonObject("textures"), merged.getAsJsonArray("elements"));
+      if (disp.has("covers")) {
+        inflate(merged.getAsJsonArray("elements"));
+      }
       model.add("textures", merged.get("textures"));
       model.add("elements", merged.get("elements"));
       fit = VanillaGeometry.fitAroundCenter(merged.getAsJsonArray("elements"));
@@ -288,6 +340,29 @@ final class BlockPackGenerator {
     model.add("display", fit < 1.0 ? VanillaGeometry.scaleDisplay(blockDisplay(), 1.0 / fit) : blockDisplay());
     assets.writeModel(ref, model);
     return ref;
+  }
+
+  /** Entity light on a sideways face is 0.74; a display ignores {@code shade: false}, so the texture makes up for it. */
+  private static final double UNSHADED_GAIN = 1.0 / 0.74;
+
+  private void lightenUnshaded(JsonObject textures, JsonArray elements) throws IOException {
+    for (JsonElement el : elements) {
+      JsonObject elem = el.getAsJsonObject();
+      if (!elem.has("shade") || elem.get("shade").getAsBoolean()) {
+        continue;
+      }
+      for (Map.Entry<String, JsonElement> face : elem.getAsJsonObject("faces").entrySet()) {
+        JsonObject f = face.getValue().getAsJsonObject();
+        String var = f.get("texture").getAsString().substring(1);
+        if (var.endsWith("_lit") || !textures.has(var) || face.getKey().equals("up")) {
+          continue;
+        }
+        if (!textures.has(var + "_lit")) {
+          textures.addProperty(var + "_lit", assets.litTexture(textures.get(var).getAsString(), UNSHADED_GAIN));
+        }
+        f.addProperty("texture", "#" + var + "_lit");
+      }
+    }
   }
 
   /** All parts of a visual (multipart blocks) as one model's textures and elements. */
@@ -363,14 +438,27 @@ final class BlockPackGenerator {
   }
 
   /**
-   * Display elements grow by this many model pixels on every side: the fallback block under a display has the
-   * same faces, and coplanar faces z-fight on every client (a uniform scale about the centre only moves the
-   * faces that point away from it).
+   * Displays over a visible fallback block grow by this many model pixels, because coplanar faces z-fight. A plane
+   * moves to one side for all elements, otherwise two elements that touch overlap and z-fight with each other.
    */
   private static final double INFLATE = 0.15;
   private static final String TINT_MARK = "|tint";
 
   private static void inflate(JsonArray elements) {
+    List<Map<Double, Double>> planes = List.of(new HashMap<>(), new HashMap<>(), new HashMap<>());
+    for (JsonElement el : elements) {
+      JsonObject elem = el.getAsJsonObject();
+      if (elem.has("rotation") || !elem.has("faces")) {
+        continue;
+      }
+      for (String dir : elem.getAsJsonObject("faces").keySet()) {
+        double[] normal = FACE_NORMAL.get(dir);
+        int axis = normal[0] != 0 ? 0 : normal[1] != 0 ? 1 : 2;
+        double at = elem.getAsJsonArray(normal[axis] > 0 ? "to" : "from").get(axis).getAsDouble();
+        // both directions in one plane: every element moves its own side
+        planes.get(axis).merge(at, normal[axis] * INFLATE, (one, two) -> one.equals(two) ? one : Double.valueOf(0));
+      }
+    }
     for (JsonElement el : elements) {
       JsonObject elem = el.getAsJsonObject();
       JsonArray from = elem.getAsJsonArray("from");
@@ -385,10 +473,17 @@ final class BlockPackGenerator {
         }
       }
       for (int i = 0; i < 3; i++) {
-        from.set(i, new com.google.gson.JsonPrimitive(Math.max(-16.0, from.get(i).getAsDouble() - INFLATE)));
-        to.set(i, new com.google.gson.JsonPrimitive(Math.min(32.0, to.get(i).getAsDouble() + INFLATE)));
+        double lo = from.get(i).getAsDouble();
+        double hi = to.get(i).getAsDouble();
+        boolean own = elem.has("rotation") || lo == hi;
+        from.set(i, new com.google.gson.JsonPrimitive(Math.max(-16.0, lo + move(own ? null : planes.get(i).get(lo), -INFLATE))));
+        to.set(i, new com.google.gson.JsonPrimitive(Math.min(32.0, hi + move(own ? null : planes.get(i).get(hi), INFLATE))));
       }
     }
+  }
+
+  private static double move(Double shared, double own) {
+    return shared == null || shared == 0 ? own : shared;
   }
 
   private static JsonArray defaultUv(String dir, JsonArray from, JsonArray to) {
@@ -415,9 +510,28 @@ final class BlockPackGenerator {
 
   private int carrierModels;
 
+  /** The client leaves out the dark corners on blocks that give light, but the carriers of these are dark. */
+  private static final java.util.regex.Pattern GLOWING =
+      java.util.regex.Pattern.compile("block/(.*_bulb_lit.*|.*_froglight.*|trial_spawner(?!_inactive).*|vault.*)$");
+
+  private static boolean glows(JsonArray parts) {
+    for (JsonElement part : parts) {
+      if (GLOWING.matcher(part.getAsJsonObject().get("model").getAsString()).find()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Blockstate variant for one carrier visual: a single vanilla model, or several parts merged into one model. */
   private JsonObject carrierVariant(JsonObject carrier) throws IOException {
-    if (!carrier.has("parts")) {
+    JsonArray parts = carrier.getAsJsonArray("parts");
+    if (parts == null) {
+      JsonArray single = new JsonArray();
+      single.add(carrier);
+      parts = glows(single) ? single : null;
+    }
+    if (parts == null) {
       JsonObject vis = carrier.deepCopy();
       String model = vis.get("model").getAsString();
       if (model.equals(HIDDEN_MODEL)) {
@@ -428,8 +542,11 @@ final class BlockPackGenerator {
       return vis;
     }
     String ref = VanillaAssets.NS + ":block_carrier/" + carrierModels++;
-    assets.writeModel(ref, mergeParts(carrier.getAsJsonArray("parts"),
-        carrier.has("tint") ? carrier.getAsJsonObject("tint") : null));
+    JsonObject merged = mergeParts(parts, carrier.has("tint") ? carrier.getAsJsonObject("tint") : null);
+    if (glows(parts)) {
+      merged.addProperty("ambientocclusion", false);
+    }
+    assets.writeModel(ref, merged);
     JsonObject vis = new JsonObject();
     vis.addProperty("model", ref);
     return vis;
@@ -477,16 +594,17 @@ final class BlockPackGenerator {
     }
     int rx = part.has("x") ? part.get("x").getAsInt() : 0;
     int ry = part.has("y") ? part.get("y").getAsInt() : 0;
+    int rz = part.has("z") ? part.get("z").getAsInt() : 0;
     boolean uvlock = part.has("uvlock") && part.get("uvlock").getAsBoolean();
     for (JsonElement el : partElements) {
       JsonObject elem = el.getAsJsonObject();
-      if (rx == 0 && ry == 0) {
+      if (rx == 0 && ry == 0 && rz == 0) {
         JsonObject copy = elem.deepCopy();
         prefixFaces(copy, prefix);
         elements.add(copy);
         continue;
       }
-      JsonObject rotated = rotateElement(elem, rx, ry, uvlock, prefix);
+      JsonObject rotated = rotateElement(elem, rx, ry, rz, uvlock, prefix);
       if (rotated != null) {
         elements.add(rotated);
       }
@@ -525,7 +643,7 @@ final class BlockPackGenerator {
       "south", new double[] {0, 0, 1}, "west", new double[] {-1, 0, 0}, "east", new double[] {1, 0, 0});
 
   /** Element → polygons (vanilla FaceInfo/CuboidFace rules) → BlockModelRotation(x,y) → element again. */
-  private static JsonObject rotateElement(JsonObject elem, int rx, int ry, boolean uvlock, String prefix) {
+  private static JsonObject rotateElement(JsonObject elem, int rx, int ry, int rz, boolean uvlock, String prefix) {
     double[] from = arr(elem.getAsJsonArray("from"));
     double[] to = arr(elem.getAsJsonArray("to"));
     double[][] elemRot = null;
@@ -536,7 +654,7 @@ final class BlockPackGenerator {
       elemOrigin = arr(r.getAsJsonArray("origin"));
     }
     // BlockModelRotation: rotate around the block centre by -x about X, then -y about Y
-    double[][] variant = mul(axisMatrix("y", -ry), axisMatrix("x", -rx));
+    double[][] variant = mul(mul(axisMatrix("y", -ry), axisMatrix("x", -rx)), axisMatrix("z", -rz));
     List<VanillaGeometry.Poly> polys = new ArrayList<>();
     for (Map.Entry<String, JsonElement> faceEnt : elem.getAsJsonObject("faces").entrySet()) {
       String dir = faceEnt.getKey();
@@ -575,6 +693,12 @@ final class BlockPackGenerator {
           f.addProperty("tintindex", Integer.parseInt(tex.substring(mark + TINT_MARK.length())));
           f.addProperty("texture", tex.substring(0, mark));
         }
+      }
+    }
+    if (out != null && elem.has("shade")) {
+      out.add("shade", elem.get("shade"));
+      if (elem.has("shade_direction_override")) {
+        out.add("shade_direction_override", elem.get("shade_direction_override"));
       }
     }
     if (out != null && elemRot != null) {
@@ -625,6 +749,8 @@ final class BlockPackGenerator {
   }
 
   /** ItemDisplay at the block centre: cancel its built-in Y 180; armor-stand helmets undo the 0.625 head scale. */
+  private static final double STAND_ANCHOR = 0.90125;
+
   private static JsonObject blockDisplay() {
     JsonObject display = new JsonObject();
     JsonObject fixed = new JsonObject();
@@ -634,8 +760,9 @@ final class BlockPackGenerator {
     display.add("fixed", fixed);
     JsonObject head = new JsonObject();
     head.add("rotation", VanillaGeometry.vec(0, 180, 0));
-    head.add("translation", VanillaGeometry.vec(0, 0, 0));
-    head.add("scale", VanillaGeometry.vec(1.6, 1.6, 1.6));
+    // worn by a small armor stand (0.7) that stands in the middle of the block: clients hide a stand by its feet
+    head.add("translation", VanillaGeometry.vec(0, -STAND_ANCHOR * 16 / (0.625 * 0.7), 0));
+    head.add("scale", VanillaGeometry.vec(1.6 / 0.7, 1.6 / 0.7, 1.6 / 0.7));
     display.add("head", head);
     return display;
   }

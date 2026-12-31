@@ -150,10 +150,8 @@ final class VanillaGeometry {
       if (partFilter != null && !partFilter.test(cube.part())) {
         continue;
       }
-      List<JsonObject> voxels = exact ? null : voxelsIfPoorFit(cube, space, texVar, inflate);
-      if (voxels != null) {
-        voxels.forEach(elements::add);
-        continue;
+      if (!exact) {
+        reportPoorFit(cube, space);
       }
       JsonObject elem = convertCube(cube, space, texVar, inflate, exact);
       if (elem != null) {
@@ -162,27 +160,13 @@ final class VanillaGeometry {
     }
   }
 
-  /** Boat cubes whose best single-axis rotation is further than this from the true orientation (degrees). */
-  private static final double POOR_FIT_DEGREES = 25;
   /** "part residual" of every cube above {@link #REPORT_DEGREES}, for the build log. */
   static final List<String> POOR_FIT = new ArrayList<>();
   private static final double REPORT_DEGREES = 12;
   /** Cube faces that could not be expressed as an element face (should stay empty), for the build log. */
   static final List<String> DROPPED_FACES = new ArrayList<>();
-  /** Extra edge length (pixels) and centre spacing (fraction of the thinnest side) of the small cubes. */
-  private static final double VOXEL_GROW = 0.3;
-  private static final double VOXEL_STEP = 0.55;
 
-  private static final double[][] DIRS = {{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}};
-  private static final String[] DIR_NAMES = {"north", "south", "west", "east", "down", "up"};
-
-  /**
-   * Legacy clients accept one axis and +-22.5/+-45 degrees per element. A cube tilted about several axes (boat
-   * paddles) cannot be reproduced that way, so it is rebuilt as a staircase of small axis-aligned cubes that
-   * follows its true shape; each small face samples the texture of the original face it points along.
-   * Returns null when a single rotation fits well enough.
-   */
-  private static List<JsonObject> voxelsIfPoorFit(Cube cube, Space space, String texVar, double inflate) {
+  private static void reportPoorFit(Cube cube, Space space) {
     List<double[][]> itemPos = new ArrayList<>();
     List<double[]> normals = new ArrayList<>();
     for (Poly poly : cube.polys()) {
@@ -203,126 +187,6 @@ final class VanillaGeometry {
     if (residual > REPORT_DEGREES) {
       POOR_FIT.add(String.format("%s %.0f", cube.part(), residual));
     }
-    if (residual <= POOR_FIT_DEGREES || space != Space.BOAT) {
-      return null;
-    }
-    double[] center = centroid(itemPos);
-    double thin = Math.max(1.0, Math.min(size[0], Math.min(size[1], size[2])));
-    // cubes overlap their neighbours: a tilted lattice of touching cubes would show see-through gaps
-    double edge = thin + VOXEL_GROW;
-    int[] count = new int[3];
-    double[] step = new double[3];
-    for (int j = 0; j < 3; j++) {
-      count[j] = size[j] <= thin * 1.5 ? 1 : (int) Math.ceil(size[j] / (thin * VOXEL_STEP) - 1e-6);
-      step[j] = size[j] / count[j];
-    }
-    List<JsonObject> out = new ArrayList<>();
-    for (int i = 0; i < count[0]; i++) {
-      for (int j = 0; j < count[1]; j++) {
-        for (int k = 0; k < count[2]; k++) {
-          double[] off = {(i + 0.5 - count[0] / 2.0) * step[0], (j + 0.5 - count[1] / 2.0) * step[1],
-              (k + 0.5 - count[2] / 2.0) * step[2]};
-          double[] pos = center.clone();
-          for (int a = 0; a < 3; a++) {
-            for (int m = 0; m < 3; m++) {
-              pos[m] += off[a] * basis[a][m];
-            }
-          }
-          JsonObject faces = new JsonObject();
-          for (int d = 0; d < 6; d++) {
-            JsonObject face = voxelFace(pos, edge, thin * VOXEL_STEP, d, itemPos, normals, cube, texVar);
-            if (face != null) {
-              faces.add(DIR_NAMES[d], face);
-            }
-          }
-          if (faces.isEmpty()) {
-            continue;
-          }
-          double half = edge / 2 + inflate;
-          JsonObject elem = new JsonObject();
-          elem.add("from", vec(pos[0] - half, pos[1] - half, pos[2] - half));
-          elem.add("to", vec(pos[0] + half, pos[1] + half, pos[2] + half));
-          elem.add("faces", faces);
-          out.add(elem);
-        }
-      }
-    }
-    return out.isEmpty() ? null : out;
-  }
-
-  /** One face of a small cube centred at {@code pos}: the UV rectangle the matching original face has there. */
-  private static JsonObject voxelFace(double[] pos, double edge, double sample, int dir, List<double[][]> itemPos,
-                                      List<double[]> normals, Cube cube, String texVar) {
-    double[] d = DIRS[dir];
-    int best = -1;
-    double bestDot = 0.25;
-    for (int p = 0; p < normals.size(); p++) {
-      double dd = dot(normals.get(p), d);
-      if (dd > bestDot && area(itemPos.get(p)) > 1e-6) {
-        bestDot = dd;
-        best = p;
-      }
-    }
-    if (best < 0) {
-      return null;
-    }
-    double[][] quad = itemPos.get(best);
-    Poly src = cube.polys().get(best);
-    double[] e1 = sub(quad[1], quad[0]);
-    double[] e3 = sub(quad[3], quad[0]);
-    double len1 = dot(e1, e1);
-    double len3 = dot(e3, e3);
-    double[] uv0 = src.uv()[0];
-    double[] uv1 = src.uv()[1];
-    double[] uv3 = src.uv()[3];
-    int[] other = dir < 2 ? new int[] {0, 1} : dir < 4 ? new int[] {2, 1} : new int[] {0, 2};
-    double minU = Double.MAX_VALUE;
-    double minV = Double.MAX_VALUE;
-    double maxU = -Double.MAX_VALUE;
-    double maxV = -Double.MAX_VALUE;
-    for (int sx = -1; sx <= 1; sx += 2) {
-      for (int sy = -1; sy <= 1; sy += 2) {
-        double[] corner = pos.clone();
-        for (int m = 0; m < 3; m++) {
-          corner[m] += d[m] * edge / 2;
-        }
-        // the texture area is the cell's own footprint (not the overlapping cube), so it stays inside the part
-        corner[other[0]] += sx * sample / 2;
-        corner[other[1]] += sy * sample / 2;
-        double[] rel = sub(corner, quad[0]);
-        double s = Math.max(0, Math.min(1, len1 < 1e-9 ? 0 : dot(rel, e1) / len1));
-        double t = Math.max(0, Math.min(1, len3 < 1e-9 ? 0 : dot(rel, e3) / len3));
-        double u = (uv0[0] + s * (uv1[0] - uv0[0]) + t * (uv3[0] - uv0[0])) * 16;
-        double v = (uv0[1] + s * (uv1[1] - uv0[1]) + t * (uv3[1] - uv0[1])) * 16;
-        minU = Math.min(minU, u);
-        maxU = Math.max(maxU, u);
-        minV = Math.min(minV, v);
-        maxV = Math.max(maxV, v);
-      }
-    }
-    // stay inside the original face's texture area (the texture is padded with transparent texels around it)
-    double loU = Math.min(Math.min(uv0[0], uv1[0]), Math.min(uv3[0], uv0[0] + uv3[0] - uv0[0] + uv1[0] - uv0[0])) * 16;
-    double hiU = Math.max(Math.max(uv0[0], uv1[0]), Math.max(uv3[0], uv0[0] + uv3[0] - uv0[0] + uv1[0] - uv0[0])) * 16;
-    double loV = Math.min(Math.min(uv0[1], uv1[1]), Math.min(uv3[1], uv0[1] + uv3[1] - uv0[1] + uv1[1] - uv0[1])) * 16;
-    double hiV = Math.max(Math.max(uv0[1], uv1[1]), Math.max(uv3[1], uv0[1] + uv3[1] - uv0[1] + uv1[1] - uv0[1])) * 16;
-    minU = Math.max(minU, loU);
-    maxU = Math.min(maxU, hiU);
-    minV = Math.max(minV, loV);
-    maxV = Math.min(maxV, hiV);
-    if (maxU - minU < 0.06) {
-      double mid = Math.max(loU + 0.03, Math.min(hiU - 0.03, (maxU + minU) / 2));
-      minU = mid - 0.03;
-      maxU = mid + 0.03;
-    }
-    if (maxV - minV < 0.06) {
-      double mid = Math.max(loV + 0.03, Math.min(hiV - 0.03, (maxV + minV) / 2));
-      minV = mid - 0.03;
-      maxV = mid + 0.03;
-    }
-    JsonObject face = new JsonObject();
-    face.add("uv", vec(minU, minV, maxU, maxV));
-    face.addProperty("texture", src.tex() != null ? src.tex() : texVar);
-    return face;
   }
 
   private static final double TWIN_EPS = 0.002;
@@ -470,6 +334,18 @@ final class VanillaGeometry {
     }
     scaleAboutCenter(elements, scale);
     return scale;
+  }
+
+  static void translate(JsonArray elements, double x, double y, double z) {
+    for (JsonElement el : elements) {
+      JsonObject e = el.getAsJsonObject();
+      List<JsonObject> holders = e.has("rotation") ? List.of(e, e, e.getAsJsonObject("rotation")) : List.of(e, e);
+      for (int i = 0; i < holders.size(); i++) {
+        String key = i == 0 ? "from" : i == 1 ? "to" : "origin";
+        JsonArray at = holders.get(i).getAsJsonArray(key);
+        holders.get(i).add(key, vec(at.get(0).getAsDouble() + x, at.get(1).getAsDouble() + y, at.get(2).getAsDouble() + z));
+      }
+    }
   }
 
   private static double reachAroundCenter(JsonArray elements) {

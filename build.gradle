@@ -5,7 +5,7 @@ plugins {
 }
 
 group = 'dev.bluesparksss'
-version = '1.0.0-beta.2'
+version = '1.0.0-beta.3'
 
 // Semantic Versioning 2.0.0 (https://semver.org): 1.0.0-beta.2, 1.0.0-rc.1, 1.0.0, 1.1.0 ...
 def semVer = ~/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/
@@ -23,14 +23,15 @@ repositories {
 dependencies {
     compileOnly 'io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT'
 
-    compileOnly 'com.viaversion:viaversion-api:5.12.1'
-    compileOnly 'com.viaversion:viabackwards-common:5.12.1'
+    compileOnly 'com.viaversion:viaversion-api:5.13.2'
+    compileOnly 'com.viaversion:viabackwards-common:5.13.2'
 
     // Provided by the packetevents Bukkit plugin at runtime — do not shade/relocate it.
     // Shading PE while also installing packetevents.jar injects two Netty handlers and breaks
     // nested class loading after jar swaps (NoClassDefFoundError for $NBTWriter / bStats, etc.).
-    compileOnly 'com.github.retrooper:packetevents-spigot:2.14.0'
+    compileOnly 'com.github.retrooper:packetevents-spigot:2.15.1'
     compileOnly 'com.google.code.gson:gson:2.11.0'
+    compileOnly 'io.netty:netty-transport:4.1.115.Final'
 }
 
 java {

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Write resource-pack-src/texture-history.json: for every 26.3 entity texture, the first release from
+Write resource-pack-src/texture-history.json: for every 26.4.1 entity texture, the first release from
 which every later client renders identical pixels ("changedAt"). Clients older than that render
 something different and need a ViaVisuals proxy for visuals using the texture.
 
@@ -27,9 +27,9 @@ VERSIONS = [
     ("1.19.3", "1.19.3"), ("1.19.4", "1.19.4"), ("1.20", "1.20.1"), ("1.20.2", "1.20.2"),
     ("1.20.3", "1.20.4"), ("1.20.5", "1.20.6"), ("1.21", "1.21.1"), ("1.21.2", "1.21.3"),
     ("1.21.4", "1.21.4"), ("1.21.5", "1.21.5"), ("1.21.6", "1.21.8"), ("1.21.9", "1.21.10"),
-    ("1.21.11", "1.21.11"), ("26.1", "26.1.2"), ("26.2", "26.2"),
+    ("1.21.11", "1.21.11"), ("26.1", "26.1.2"), ("26.2", "26.2"), ("26.3", "26.3"),
 ]
-CURRENT = vanilla_cache.assets("26.3") / "textures"
+CURRENT = vanilla_cache.assets("26.4.1") / "textures"
 SCOPES = ["entity"]
 
 
@@ -63,7 +63,7 @@ def main():
         per_version.append((label, hashes_for(root)[1]))
 
     for rel, h in current.items():
-        changed_at = "26.3"
+        changed_at = "26.4"
         for label, hashes in reversed(per_version):
             if h in hashes:
                 changed_at = label

@@ -204,10 +204,9 @@ public final class PackManager implements Listener {
     ClientProfiles.setPack(id, ClientProfiles.Pack.PENDING);
     player.setResourcePack(UUID.nameUUIDFromBytes(hash), url, hash, PROMPT, true);
     plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
-      Player plr = plugin.getServer().getPlayer(id);
-      if (plr != null && !answered.contains(id) && ClientProfiles.pack(id) == ClientProfiles.Pack.PENDING) {
-        plugin.getLogger().warning(plr.getName() + " never answered the ViaVisuals resource pack prompt.");
-        setState(plr, ClientProfiles.Pack.FAILED);
+      if (plugin.getServer().getPlayer(id) == player && !answered.contains(id) && ClientProfiles.pack(id) == ClientProfiles.Pack.PENDING) {
+        plugin.getLogger().warning(player.getName() + " never answered the ViaVisuals resource pack prompt.");
+        setState(player, ClientProfiles.Pack.FAILED);
       }
     }, ANSWER_TIMEOUT);
     plugin.getLogger().fine("Sent resource pack to " + player.getName() + " (" + proto.getName() + ")");

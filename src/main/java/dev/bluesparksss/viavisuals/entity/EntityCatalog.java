@@ -27,9 +27,10 @@ public final class EntityCatalog {
   public record Def(
       String id,
       String fallback,
+      boolean small,
       boolean spin,
-      boolean vehicle,
       boolean babyOnly,
+      boolean babyLook,
       LinkedHashMap<String, List<String>> dims,
       List<String> poses,
       Map<String, Appearance> appearances,
@@ -47,8 +48,15 @@ public final class EntityCatalog {
 
   private final Map<String, Def> byId;
   private final int hurtOffset;
+  private final Flame flame;
+  private final BoatCatalog boats;
 
-  private EntityCatalog(Map<String, Def> byId, int hurtOffset) {
+  public record Flame(int cmd, int layers, float scaleY, float scaleZ) {
+  }
+
+  private EntityCatalog(Map<String, Def> byId, int hurtOffset, Flame flame, BoatCatalog boats) {
+    this.flame = flame;
+    this.boats = boats;
     this.byId = byId;
     this.hurtOffset = hurtOffset;
   }
@@ -85,15 +93,19 @@ public final class EntityCatalog {
       defs.put(ent.getKey(), new Def(
           ent.getKey(),
           obj.has("fallback") ? obj.get("fallback").getAsString() : null,
+          obj.has("small"),
           obj.get("spin").getAsBoolean(),
-          obj.get("vehicle").getAsBoolean(),
           obj.get("babyOnly").getAsBoolean(),
+          apps.keySet().stream().anyMatch(key -> key.startsWith(ent.getKey() + ";baby")),
           dims,
           strings(obj.getAsJsonArray("poses")),
           apps,
           parts));
     }
-    return new EntityCatalog(defs, root.get("hurtOffset").getAsInt());
+    JsonObject fl = root.getAsJsonObject("flame");
+    return new EntityCatalog(defs, root.get("hurtOffset").getAsInt(), new Flame(fl.get("cmd").getAsInt(),
+        fl.get("layers").getAsInt(), fl.get("scaleY").getAsFloat(), fl.get("scaleZ").getAsFloat()),
+        new BoatCatalog(root.getAsJsonObject("boats")));
   }
 
   private static List<String> strings(JsonArray arr) {
@@ -104,7 +116,7 @@ public final class EntityCatalog {
     return out;
   }
 
-  private static ProtocolVersion protocol(String label) {
+  static ProtocolVersion protocol(String label) {
     ProtocolVersion newest = ProtocolVersion.v1_16;
     for (ProtocolVersion ver : ProtocolVersion.getProtocols()) {
       if (ver.getIncludedVersions().contains(label)) {
@@ -119,6 +131,14 @@ public final class EntityCatalog {
 
   public Def def(String entityId) {
     return byId.get(entityId);
+  }
+
+  BoatCatalog boats() {
+    return boats;
+  }
+
+  public Flame flame() {
+    return flame;
   }
 
   public int hurtOffset() {

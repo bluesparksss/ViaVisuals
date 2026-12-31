@@ -84,7 +84,7 @@ public final class ArmorTrims {
     }
     if (!client.olderThan(SHADER_UNTIL)) {
       return usesEquipment(srv, client) ? catalogEntry.map(ent -> new ItemEntry(ent.id(), ent.material(), ent.since(),
-          ent.proxy(), ent.cmd(), null, ent.spear(), ent.spawnEgg(), ent.retexture())) : Optional.empty();
+          ent.proxy(), ent.cmd(), null, ent.spear(), ent.brush(), ent.spawnEgg(), ent.retexture())) : Optional.empty();
     }
     String name = srv.getType().name();
     int us = name.lastIndexOf('_');
@@ -128,10 +128,10 @@ public final class ArmorTrims {
     int key = keyColor(bases.indexOf(base), row, patternIdx);
     if (copperPlain) {
       return catalogEntry.map(ent -> new ItemEntry(ent.id(), ent.material(), ent.since(), ent.proxy(), ent.cmd(), key,
-          ent.spear(), ent.spawnEgg(), ent.retexture()));
+          ent.spear(), ent.brush(), ent.spawnEgg(), ent.retexture()));
     }
     int cmd = iconBase + (slots.indexOf(slot) * bases.size() + bases.indexOf(base)) * 16 + row;
-    return Optional.of(new ItemEntry(name.toLowerCase(Locale.ROOT), srv.getType(), client, proxy, cmd, key, null, false, false));
+    return Optional.of(new ItemEntry(name.toLowerCase(Locale.ROOT), srv.getType(), client, proxy, cmd, key, null, null, false, false));
   }
 
   public boolean usesEquipment(ItemStack srv, ProtocolVersion client) {

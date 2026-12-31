@@ -21,7 +21,7 @@ public final class VersionManager {
   }
 
   public static Optional<ProtocolVersion> tryGetProtocolVersion(UUID plrId) {
-    return ClientProfiles.of(plrId).map(ClientProfiles.Profile::client);
+    return ClientProfiles.client(plrId);
   }
 
   public static Optional<ProtocolVersion> tryGetVisualVersion(Player player) {
@@ -29,9 +29,7 @@ public final class VersionManager {
   }
 
   public static Optional<ProtocolVersion> tryGetVisualVersion(UUID plrId) {
-    return ClientProfiles.of(plrId)
-        .filter(prof -> prof.tier() == ClientProfiles.Tier.VISUAL || prof.tier() == ClientProfiles.Tier.NATIVE)
-        .map(ClientProfiles.Profile::client);
+    return ClientProfiles.visual(plrId);
   }
 
   public static ProtocolVersion getProtocolVersion(Player player) {

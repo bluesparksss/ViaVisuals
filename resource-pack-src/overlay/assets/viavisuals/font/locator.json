@@ -4,7 +4,7 @@
    "type": "bitmap",
    "file": "viavisuals:font/locator/background.png",
    "ascent": -36,
-   "height": 605,
+   "height": 255,
    "chars": [
     "\ue000"
    ]
@@ -256,42 +256,6 @@
    "height": -1,
    "chars": [
     "\ue117"
-   ]
-  },
-  {
-   "type": "bitmap",
-   "file": "viavisuals:font/locator/space_p256.png",
-   "ascent": 0,
-   "height": 1,
-   "chars": [
-    "\ue108"
-   ]
-  },
-  {
-   "type": "bitmap",
-   "file": "viavisuals:font/locator/space_n256.png",
-   "ascent": -1,
-   "height": -1,
-   "chars": [
-    "\ue118"
-   ]
-  },
-  {
-   "type": "bitmap",
-   "file": "viavisuals:font/locator/space_p512.png",
-   "ascent": 0,
-   "height": 1,
-   "chars": [
-    "\ue109"
-   ]
-  },
-  {
-   "type": "bitmap",
-   "file": "viavisuals:font/locator/space_n512.png",
-   "ascent": -1,
-   "height": -1,
-   "chars": [
-    "\ue119"
    ]
   }
  ]

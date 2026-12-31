@@ -3,6 +3,7 @@ package dev.bluesparksss.viavisuals.display;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityDataTypes;
 import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
+import com.github.retrooper.packetevents.protocol.entity.EntityPositionData;
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
 import com.github.retrooper.packetevents.protocol.player.Equipment;
 import com.github.retrooper.packetevents.protocol.player.EquipmentSlot;
@@ -14,12 +15,17 @@ import com.github.retrooper.packetevents.wrapper.PacketWrapper;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDestroyEntities;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityEquipment;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityPositionSync;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityTeleport;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSetPassengers;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnEntity;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 
+import dev.bluesparksss.viavisuals.compat.RegistrySince;
 import dev.bluesparksss.viavisuals.world.HeightWindow;
 
+import io.netty.channel.Channel;
+import io.netty.channel.EventLoop;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -28,8 +34,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public final class ProxyEntities {
 
+  private static final ThreadLocal<Boolean> OWN = ThreadLocal.withInitial(() -> false);
+
   public static final ProtocolVersion ITEM_DISPLAY = ProtocolVersion.v1_19_4;
 
+  private static final boolean HAS_SYNC = !RegistrySince.serverVersion().olderThan(ProtocolVersion.v1_21_2);
   private static final int ENTITY_FLAGS = 0;
   private static final int SILENT = 4;
   private static final int NO_GRAVITY = 5;
@@ -52,7 +61,11 @@ public final class ProxyEntities {
   private static final byte STAND_SMALL = 0x01;
   private static final byte STAND_NO_BASEPLATE = 0x08;
   private static final byte STAND_MARKER = 0x10;
-  private static final byte CONTEXT_FIXED = 8;
+  public static final byte CONTEXT_FIXED = 8;
+  private static final byte CONTEXT_LEFT_HAND = 1;
+  private static final byte BILLBOARD_VERTICAL = 1;
+  private static final int FULL_BRIGHT = 15 << 4 | 15 << 20;
+  private static final byte CONTEXT_RIGHT_HAND = 2;
 
   private static final AtomicInteger IDS = new AtomicInteger(2_000_000_000);
 
@@ -157,7 +170,7 @@ public final class ProxyEntities {
   }
 
   public static List<PacketWrapper<?>> spawnLimb(int id, Vector3d pos, ItemStack item, Vector3f translation,
-                                                 Quaternion4f rotation, Vector3f scale) {
+                                                 Quaternion4f rotation, Vector3f scale, byte context) {
     List<PacketWrapper<?>> out = new ArrayList<>();
     out.add(new WrapperPlayServerSpawnEntity(id, Optional.of(UUID.randomUUID()), EntityTypes.ITEM_DISPLAY, pos, 0f, 0f, 0f, 0,
         Optional.empty()));
@@ -168,9 +181,35 @@ public final class ProxyEntities {
     meta.add(new EntityData<>(BILLBOARD, EntityDataTypes.BYTE, (byte) 0));
     meta.add(new EntityData<>(VIEW_RANGE, EntityDataTypes.FLOAT, 2.0f));
     meta.add(new EntityData<>(ITEM, EntityDataTypes.ITEMSTACK, item));
-    meta.add(new EntityData<>(DISPLAY_CONTEXT, EntityDataTypes.BYTE, CONTEXT_FIXED));
+    meta.add(new EntityData<>(DISPLAY_CONTEXT, EntityDataTypes.BYTE, context));
     out.add(new WrapperPlayServerEntityMetadata(id, meta));
     return out;
+  }
+
+  /** An item display that sits on another entity and turns with it. */
+  public static List<PacketWrapper<?>> spawnRider(int id, Vector3d pos, float yaw, ItemStack item, Vector3f translation,
+                                                  Quaternion4f rotation) {
+    List<EntityData<?>> meta = new ArrayList<>();
+    meta.add(new EntityData<>(POS_ROT_INTERP, EntityDataTypes.INT, 3));
+    meta.add(new EntityData<>(TRANSLATION, EntityDataTypes.VECTOR3F, translation));
+    meta.add(new EntityData<>(LEFT_ROTATION, EntityDataTypes.QUATERNION, rotation));
+    meta.add(new EntityData<>(VIEW_RANGE, EntityDataTypes.FLOAT, 2.0f));
+    meta.add(new EntityData<>(ITEM, EntityDataTypes.ITEMSTACK, item));
+    meta.add(new EntityData<>(DISPLAY_CONTEXT, EntityDataTypes.BYTE, CONTEXT_FIXED));
+    return List.of(new WrapperPlayServerSpawnEntity(id, Optional.of(UUID.randomUUID()), EntityTypes.ITEM_DISPLAY, pos, 0f, yaw, 0f, 0,
+        Optional.empty()), new WrapperPlayServerEntityMetadata(id, meta));
+  }
+
+  public static List<PacketWrapper<?>> spawnFlame(int id, Vector3d pos, ItemStack item, Vector3f scale) {
+    List<EntityData<?>> meta = new ArrayList<>();
+    meta.add(new EntityData<>(POS_ROT_INTERP, EntityDataTypes.INT, 3));
+    meta.add(new EntityData<>(SCALE, EntityDataTypes.VECTOR3F, scale));
+    meta.add(new EntityData<>(BILLBOARD, EntityDataTypes.BYTE, BILLBOARD_VERTICAL));
+    meta.add(new EntityData<>(BRIGHTNESS, EntityDataTypes.INT, FULL_BRIGHT));
+    meta.add(new EntityData<>(VIEW_RANGE, EntityDataTypes.FLOAT, 2.0f));
+    meta.add(new EntityData<>(ITEM, EntityDataTypes.ITEMSTACK, item));
+    return List.of(new WrapperPlayServerSpawnEntity(id, Optional.of(UUID.randomUUID()), EntityTypes.ITEM_DISPLAY, pos, 0f, 0f, 0f, 0,
+        Optional.empty()), new WrapperPlayServerEntityMetadata(id, meta));
   }
 
   public static PacketWrapper<?> limbUpdate(int id, int ticks, Vector3f translation, Quaternion4f rotation, Vector3f scale) {
@@ -189,6 +228,21 @@ public final class ProxyEntities {
     return new WrapperPlayServerEntityMetadata(id, meta);
   }
 
+  public static byte handContext(boolean right) {
+    return right ? CONTEXT_RIGHT_HAND : CONTEXT_LEFT_HAND;
+  }
+
+  /** ViaBackwards turns a teleport into two packets for clients before 1.21.2 and flushes each, a sync stays one. */
+  public static PacketWrapper<?> place(int id, Vector3d pos) {
+    return place(id, pos, 0f);
+  }
+
+  public static PacketWrapper<?> place(int id, Vector3d pos, float yaw) {
+    return HAS_SYNC
+        ? new WrapperPlayServerEntityPositionSync(id, new EntityPositionData(pos, Vector3d.zero(), yaw, 0f), false)
+        : new WrapperPlayServerEntityTeleport(id, pos, yaw, 0f, false);
+  }
+
   public static PacketWrapper<?> passengers(int vehicle, int... riders) {
     return new WrapperPlayServerSetPassengers(vehicle, riders);
   }
@@ -198,17 +252,50 @@ public final class ProxyEntities {
   }
 
   public static void send(User user, List<PacketWrapper<?>> packets) {
-    for (PacketWrapper<?> pkt : packets) {
-      sendOne(user, pkt);
+    if (HeightWindow.shifting(user)) {
+      List<PacketWrapper<?>> batch = List.copyOf(packets);
+      Runnable write = () -> {
+        write(user, batch);
+        user.flushPackets();
+      };
+      // runInEventLoop always queues, which would let the packet that is being handled overtake these
+      EventLoop loop = ((Channel) user.getChannel()).eventLoop();
+      if (loop.inEventLoop()) {
+        write.run();
+      } else {
+        loop.execute(write);
+      }
+      return;
     }
+    packets.forEach(user::writePacketSilently);
+    user.flushPackets();
   }
 
   public static void sendOne(User user, PacketWrapper<?> pkt) {
     if (HeightWindow.shifting(user)) {
-      user.sendPacket(pkt);
+      send(user, List.of(pkt));
     } else {
       user.sendPacketSilently(pkt);
     }
+  }
+
+  /** On the network thread of the viewer: only the height window may still change these packets. */
+  public static void write(User user, List<PacketWrapper<?>> packets) {
+    if (!HeightWindow.shifting(user)) {
+      packets.forEach(user::writePacketSilently);
+      return;
+    }
+    boolean before = OWN.get();
+    OWN.set(true);
+    try {
+      packets.forEach(user::writePacket);
+    } finally {
+      OWN.set(before);
+    }
+  }
+
+  public static boolean writingOwn() {
+    return OWN.get();
   }
 
 }

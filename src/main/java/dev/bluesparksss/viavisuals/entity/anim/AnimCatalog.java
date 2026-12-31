@@ -19,16 +19,25 @@ import java.util.function.Function;
 
 public final class AnimCatalog {
 
-  public record Bone(String path, String proxy, int cmd, String hurtProxy, int hurtCmd, float fit) {
+  /** {@code neck}: where the neck of an armor stand wearing the part goes, in blocks and seen from the part. */
+  public record Bone(String path, String proxy, int cmd, String hurtProxy, int hurtCmd, float fit, boolean small, double[] neck) {
   }
 
-  public record Appearance(String rigId, double frameY, List<Bone> bones) {
+  /**
+   * Parts that armor stand clients get as one body: {@code pieces} replace the {@code covers} parts and follow the part
+   * {@code on}, a rider gets the piece of its seat instead. The second look of a piece is for a mob with {@code flag}.
+   */
+  public record Stands(java.util.Set<String> covers, String on, String flag, List<List<Bone>> pieces, List<List<Bone>> riders) {
+  }
+
+  public record Appearance(String rigId, double frameY, List<Bone> bones, Stands stands) {
   }
 
   private final Map<String, Map<String, Appearance>> byEntity = new HashMap<>();
   private final Function<String, InputStream> resources;
   private final Map<String, RigData> rigs = new ConcurrentHashMap<>();
   private final Map<String, KeyframeAnim> animations = new ConcurrentHashMap<>();
+  private final Map<String, double[]> leftHand = new HashMap<>();
 
   private AnimCatalog(Function<String, InputStream> resources) {
     this.resources = resources;
@@ -52,17 +61,66 @@ public final class AnimCatalog {
           JsonObject ao = app.getValue().getAsJsonObject();
           List<Bone> bones = new ArrayList<>();
           for (Map.Entry<String, JsonElement> be : ao.getAsJsonObject("bones").entrySet()) {
-            JsonArray a = be.getValue().getAsJsonArray();
-            bones.add(new Bone(be.getKey(), proxies.get(a.get(0).getAsInt()), a.get(1).getAsInt(),
-                proxies.get(a.get(2).getAsInt()), a.get(3).getAsInt(), a.get(4).getAsFloat()));
+            bones.add(bone(be.getKey(), be.getValue().getAsJsonArray(), proxies));
           }
           apps.put(app.getKey(), new Appearance(ao.get("rig").getAsString(),
-              ao.has("frameY") ? ao.get("frameY").getAsDouble() : PoseSolver.ROOT_Y, List.copyOf(bones)));
+              ao.has("frameY") ? ao.get("frameY").getAsDouble() : PoseSolver.ROOT_Y, List.copyOf(bones),
+              ao.has("stands") ? stands(ao.getAsJsonObject("stands"), proxies) : null));
         }
         cat.byEntity.put(ent.getKey(), apps);
       }
     }
+    cat.loadLeftHand();
     return cat;
+  }
+
+  private static Bone bone(String path, JsonArray rec, List<String> proxies) {
+    double[] neck = new double[3];
+    for (int i = 0; i < 3 && rec.size() > 6 + i; i++) {
+      neck[i] = rec.get(6 + i).getAsDouble();
+    }
+    return new Bone(path, proxies.get(rec.get(0).getAsInt()), rec.get(1).getAsInt(), proxies.get(rec.get(2).getAsInt()),
+        rec.get(3).getAsInt(), rec.get(4).getAsFloat(), rec.get(5).getAsInt() == 1, neck);
+  }
+
+  private static Stands stands(JsonObject so, List<String> proxies) {
+    java.util.Set<String> covers = new java.util.HashSet<>();
+    so.getAsJsonArray("covers").forEach(el -> covers.add(el.getAsString()));
+    return new Stands(covers, so.get("on").getAsString(), so.get("flag").getAsString(),
+        looks(so.getAsJsonArray("pieces"), proxies), looks(so.getAsJsonArray("riders"), proxies));
+  }
+
+  private static List<List<Bone>> looks(JsonArray all, List<String> proxies) {
+    List<List<Bone>> out = new ArrayList<>();
+    for (JsonElement one : all) {
+      List<Bone> looks = new ArrayList<>();
+      one.getAsJsonArray().forEach(el -> looks.add(bone("", el.getAsJsonArray(), proxies)));
+      out.add(looks);
+    }
+    return out;
+  }
+
+  private void loadLeftHand() throws IOException {
+    InputStream in = resources.apply("left-hand.json");
+    if (in == null) {
+      return;
+    }
+    try (InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+      for (JsonElement el : JsonParser.parseReader(reader).getAsJsonArray()) {
+        JsonArray nums = el.getAsJsonObject().getAsJsonArray("transform");
+        double[] t = new double[6];
+        for (int i = 0; i < 6; i++) {
+          t[i] = nums.get(i).getAsDouble();
+        }
+        for (JsonElement id : el.getAsJsonObject().getAsJsonArray("items")) {
+          leftHand.put(id.getAsString(), t);
+        }
+      }
+    }
+  }
+
+  public double[] leftHand(String itemId) {
+    return leftHand.get(itemId);
   }
 
   public Appearance appearance(String entityId, String key) {

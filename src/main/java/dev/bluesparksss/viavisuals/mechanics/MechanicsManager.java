@@ -14,6 +14,9 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.util.UUID;
+import java.util.function.Predicate;
+
 public final class MechanicsManager {
 
   private final SpearSupport spears;
@@ -23,9 +26,9 @@ public final class MechanicsManager {
   private final WindChargeLegacyPacketListener windPackets;
   private final EnderPearlMomentumListener pearlListener;
 
-  public MechanicsManager(JavaPlugin plugin, ItemTranslator xlat) {
+  public MechanicsManager(JavaPlugin plugin, ItemTranslator xlat, Predicate<UUID> packLoaded) {
     this.useHold = new UseHoldSupport(plugin, xlat);
-    this.spears = new SpearSupport(plugin, xlat, useHold);
+    this.spears = new SpearSupport(plugin, xlat, useHold, packLoaded);
     this.windEff = new WindExplosionEffects();
     this.windListener = new WindExplosionListener(windEff);
     WindChargeEntityTracker windTracker = new WindChargeEntityTracker();

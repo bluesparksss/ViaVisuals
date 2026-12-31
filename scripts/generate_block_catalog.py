@@ -12,17 +12,19 @@ Carriers (Oraxen-style, all states exist on 1.16):
   display   everything else       -> vanilla structural fallback with matching collision + item display model
 
 Inputs: resource-pack-src/vanilla-blocks.json (tools/vanilla-models/DumpBlocks),
-registry-since.json, vanilla 26.3 blockstates/models (vanilla_cache.py).
+registry-since.json, vanilla 26.4.1 blockstates/models (vanilla_cache.py).
 """
 import itertools
 import json
 from pathlib import Path
 
+import numpy as np
+
 import vanilla_cache
 
 PLUGIN = Path(__file__).resolve().parent.parent
 WORKSPACE = PLUGIN.parent
-ASSETS = vanilla_cache.assets("26.3")
+ASSETS = vanilla_cache.assets("26.4.1")
 BLOCKS = json.loads((PLUGIN / "resource-pack-src" / "vanilla-blocks.json").read_text(encoding="utf-8"))
 SINCE = json.loads((PLUGIN / "src" / "main" / "resources" / "registry-since.json").read_text(encoding="utf-8"))["blocks"]
 OUT_RUNTIME = PLUGIN / "src" / "main" / "resources" / "block-catalog.json"
@@ -40,7 +42,7 @@ COMMON = ["leaf_litter", "wildflowers", "pink_petals", "bush", "firefly_bush", "
           "pointed_dripstone", "dripstone_block", "amethyst_cluster", "small_amethyst_bud", "medium_amethyst_bud",
           "large_amethyst_bud", "amethyst_block", "budding_amethyst", "calcite", "tuff", "deepslate", "copper_ore",
           "deepslate_copper_ore", "mud", "packed_mud", "sculk", "sculk_vein", "sculk_catalyst", "sculk_shrieker",
-          "sculk_sensor"]
+          "sculk_sensor", "brittle_ice", "icicle", "ice_crystal"]
 # Tint sources vanilla's BlockColors gives post-1.16 blocks, by model tintindex. Carriers other than leaves have no
 # colour handler on a 1.16 client, so the build bakes the plains colour into the textures instead.
 TINT = {"leaf_litter": {"0": "dry_foliage"}, "wildflowers": {"1": "grass"}, "pink_petals": {"1": "grass"},
@@ -61,11 +63,30 @@ BLANK_WOOD = "warped"
 WOODS_116 = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "crimson"]
 BLANK = {"trapdoor": f"{BLANK_WOOD}_trapdoor", "door": f"{BLANK_WOOD}_door", "gate": f"{BLANK_WOOD}_fence_gate"}
 HIDDEN_MODEL = "viavisuals:block_display/hidden"
+SIDES = ("down", "east", "north", "south", "west")
+# block -> (which states are spare, the state with the same look that real blocks are shown as)
+SPARE_STATES = {
+    "campfire": (lambda p: p["lit"] == "false" and p["signal_fire"] == "true", lambda p: p | {"signal_fire": "false"}),
+    "cactus": (lambda p: p["age"] != "0", lambda p: {"age": "0"}),
+    "chorus_plant": (lambda p: all(p[side] == "false" for side in SIDES), lambda p: p | {"down": "true"}),
+    "petrified_oak_slab": (lambda p: p["type"] != "double", lambda p: p),
+}
+# spare blocks that cannot be obtained and look exactly like another block
+SAME_LOOK = {"petrified_oak_slab": "oak_slab"}
+# Drawn aside by up to SHIFT, depending on the position; vanilla-blocks.json has their shape at 0 0 0, shifted by -SHIFT.
+SHIFTED = {"pointed_dripstone": 0.125, "sulfur_spike": 0.125}
+SHIFT = 0.125
 # Display blocks that also exist as falling-block entities. A falling block is drawn by the client from a block
 # state, so these get a spare leaves state (cutout layer, like the block's own texture) with the block's own model
 # ("falling" in the runtime catalog) instead of the raw id, which ViaBackwards turns into a granite wall or nothing.
 # They take the leaves slots no block claimed.
-FALLING_DISPLAY = {"pointed_dripstone"}
+FALLING_DISPLAY = ("pointed_dripstone", "icicle", "sulfur_spike")
+# Slippery translucent cubes need a carrier the client slides on: the states of frosted ice, which itself is shown as
+# plain ice ("twins").
+ICE_CARRIER = {"brittle_ice": "frosted_ice"}
+TWINS = {f"frosted_ice[age={n}]": "ice" for n in range(4)}
+# Thin floors keep a visible carpet: the client has to stand on it, and no invisible carrier is that thin.
+CARPET_CARRIER = {"moss_carpet": "green_carpet", "pale_moss_carpet": "light_gray_carpet"}
 # Display blocks whose fallback has their exact shape and an opaque model (the inflated display covers it and the
 # carrier keeps the right collision and sound); everything else gets an invisible carrier.
 EXACT_CLASSES = {"StairBlock", "WeatheringCopperStairBlock", "SlabBlock", "WeatheringCopperSlabBlock", "WallBlock",
@@ -127,7 +148,7 @@ BER_NO_MODEL = {"decorated_pot", "copper_chest", "exposed_copper_chest", "weathe
 # show through or hide it). Real blocks in that state are shown as the visually identical twin instead.
 # Opaque full-cube carriers show through (or darken) the display that sits inside them: an invisible,
 # light-transparent barrier with the same full-cube collision carries those displays instead.
-OPAQUE_CARRIERS = {"stone", "snow[layers=8]"}
+OPAQUE_CARRIERS = {"stone", "snow[layers=8]", "prismarine_slab[type=double,waterlogged=true]"}
 HIDDEN_CARRIERS = {
     "grindstone[face=ceiling,facing=north]": "grindstone[face=ceiling,facing=south]",
 }
@@ -189,14 +210,14 @@ def visual_for(bs, props):
             want = parse_props(key)
             if all(props.get(k) == v for k, v in want.items()):
                 v = val[0] if isinstance(val, list) else val
-                return [{k: v[k] for k in ("model", "x", "y", "uvlock") if k in v}]
+                return [{k: v[k] for k in ("model", "x", "y", "z", "uvlock") if k in v}]
         return []
     parts = []
     for part in bs["multipart"]:
         if "when" not in part or when_matches(part["when"], props):
             a = part["apply"]
             a = a[0] if isinstance(a, list) else a
-            parts.append({k: a[k] for k in ("model", "x", "y", "uvlock") if k in a})
+            parts.append({k: a[k] for k in ("model", "x", "y", "z", "uvlock") if k in a})
     return parts
 
 
@@ -250,7 +271,8 @@ def fallback_pool():
                     "FrostedIceBlock", "CampfireBlock", "RespawnAnchorBlock", "RedStoneOreBlock", "BeehiveBlock"}
     shapes = {}
     for bid, b in BLOCKS.items():
-        if bid in SINCE or b["hasBlockEntity"] or b["class"] in skip_classes or b["class"].startswith("Infested"):
+        if (bid in SINCE or b["hasBlockEntity"] or b["class"] in skip_classes or b["class"].startswith("Infested")
+                or bid.endswith("_leaves")):
             continue
         for st in b["states"]:
             if not st["collision"]:
@@ -280,40 +302,100 @@ def best_fallback(collision, pool, wet=False, cache={}):
     return state
 
 
-def invisible_pool():
-    """Carriers that draw nothing: (client state, collision cells, waterlogged, spare key or None).
+def reach(boxes, cache={}):
+    """Positions of a player's feet (middle of the feet, 1 px grid) that these solid boxes block."""
+    key = json.dumps(boxes)
+    if key not in cache:
+        x, y, z = np.meshgrid(np.arange(-8, 24) + .5, np.arange(-29, 24) + .5, np.arange(-8, 24) + .5, indexing="ij")
+        blocked = np.zeros(x.shape, bool)
+        for bx in boxes:
+            x0, y0, z0, x1, y1, z1 = (v * 16 for v in bx)
+            blocked |= (x > x0 - 4.8) & (x < x1 + 4.8) & (z > z0 - 4.8) & (z < z1 + 4.8) & (y > y0 - 28.8) & (y < y1)
+        cache[key] = blocked
+    return cache[key]
 
-    The blank spare states are "powered=true" states of one trapdoor, door and fence gate type; the client draws
-    their (empty) model and keeps their collision, so they stand in for any shape a thin wall or plate fits.
+
+# A gap the client does not know about pulls the player back at every step; below the block it matters much less.
+GAP_COST = np.where(np.arange(-29, 24) >= -12, 40.0, 0.5)[None, :, None]
+EXTRA_COST = np.where(np.arange(-29, 24) >= -12, 1.0, 0.1)[None, :, None]
+STEP = 0.6
+TOO_HIGH_COST = 12000
+NO_WAY_COST = 60000
+MISSED_AIM_COST = 1.5
+
+
+def invisible_pool():
+    """Carriers that draw nothing: (client state, collision, waterlogged, spare key or None, hides the faces around it).
+
+    "powered=true" states of one trapdoor, door and fence gate type, and states of other blocks that look like another
+    state of the same block (SPARE_STATES), are drawn as nothing and keep their collision.
     """
-    full = voxels([[0, 0, 0, 1, 1, 1]])
-    pool = [("air", frozenset(), False, None), ("barrier", full, False, None),
-            ("barrier[waterlogged=true]", full, True, None)]
-    for block in BLANK.values():
+    full = [[0, 0, 0, 1, 1, 1]]
+    pool = [("air", [], False, None, False), ("barrier", full, False, None, False),
+            ("barrier[waterlogged=true]", full, True, None, False)]
+    for block in list(BLANK.values()) + list(SPARE_STATES):
         for st in BLOCKS[block]["states"]:
             props = parse_props(st["props"])
-            if props.get("powered") != "true":
+            if not (SPARE_STATES[block][0](props) if block in SPARE_STATES else props.get("powered") == "true"):
                 continue
             key = ",".join(f"{k}={props[k]}" for k in sorted(props))
-            pool.append((f"{block}[{key}]", voxels(st["collision"]), props.get("waterlogged") == "true", (block, key)))
+            pool.append((f"{block}[{key}]", st["collision"], props.get("waterlogged") == "true", (block, key), st["occludes"]))
     return pool
 
 
-def best_invisible(collision, wet, pool, cache={}):
-    """The invisible carrier whose collision is closest: solid cells it lacks cost double (the server would
-    push the player back), cells it adds cost one (the client stops the player early)."""
-    target = voxels(collision) if collision else frozenset()
-    if (target, wet) in cache:
-        return cache[(target, wet)]
+def shifted(boxes):
+    """The space a block with a random sideways shift can take."""
+    return [[max(0, b[0] - SHIFT), b[1], max(0, b[2] - SHIFT), min(1, b[3] + SHIFT), b[4], min(1, b[5] + SHIFT)] for b in boxes]
+
+
+def ways(blocked):
+    """Whether a player fits past the block in a corridor of one block wide, at foot height and at head height."""
+    return [(~blocked[13:20, y + 29, :].any(axis=1)).any() if axis == 0 else (~blocked[:, y + 29, 13:20].any(axis=0)).any()
+            for y in (0, -16) for axis in (0, 2)]
+
+
+def covers(collision, carrier):
+    """Whether the block itself fills the floor that the carrier makes the client leave out."""
+    return all(b[1] > 0 for b in carrier) or any(b[0] <= 0 and b[1] <= 0 and b[2] <= 0 and b[3] >= 1 and b[5] >= 1 for b in collision)
+
+
+def best_invisible(collision, wet, occludes, pool, cache={}):
+    """The invisible carrier a player bumps into at the same places: gaps are expensive, extra space is cheap."""
+    key = (json.dumps(collision), wet, occludes)
+    if key in cache:
+        return cache[key]
+    if not collision:
+        best = next((c for c in pool if not c[1] and c[2] == wet), None)
+        if best:
+            cache[key] = best
+            return best
+    want, solid = reach(collision), voxels(collision)
+    top = max((b[4] for b in collision), default=0)
     best, score = None, None
     for cand in pool:
-        if cand[2] != wet:
+        if cand[2] != wet or (cand[4] and not (occludes and covers(collision, cand[1]))):
             continue
-        err = 2 * len(target - cand[1]) + len(cand[1] - target)
+        have = reach(cand[1])
+        err = float(((want & ~have) * GAP_COST).sum() + ((have & ~want) * EXTRA_COST).sum())
+        err += MISSED_AIM_COST * len(solid - voxels(cand[1]))
+        if top <= STEP < max((b[4] for b in cand[1]), default=0):
+            err += TOO_HIGH_COST
+        elif top > STEP and any(a and not b for a, b in zip(ways(want), ways(have))):
+            err += NO_WAY_COST
         if score is None or err < score:
             best, score = cand, err
-    cache[(target, wet)] = best
+    cache[key] = best
     return best
+
+
+def spare_twins():
+    out = {}
+    for block, (spare, twin) in SPARE_STATES.items():
+        for st in BLOCKS[block]["states"]:
+            props = parse_props(st["props"])
+            if spare(props):
+                out[f"{block}[{st['props']}]"] = f"{SAME_LOOK.get(block, block)}[" + ",".join(f"{k}={v}" for k, v in twin(props).items()) + "]"
+    return out
 
 
 def main():
@@ -331,7 +413,7 @@ def main():
 
     pack = {"note_block": {}, "tripwire": {}, "leaves": {}, "displays": {}, "spare": {}}
     runtime = {"noteReserved": NOTE_RESERVED, "leavesCanonical": LEAVES_CANONICAL,
-               "leavesCarriers": LEAVES_116, "hidden": HIDDEN_CARRIERS, "spareProp": SPARE_PROP,
+               "leavesCarriers": LEAVES_116, "hidden": HIDDEN_CARRIERS | TWINS | spare_twins(), "spareProp": SPARE_PROP,
                "spareCarriers": sorted(BLANK.values()), "blocks": {}}
     wooden = {kind: [f"{w}_{suffix}" for w in WOODS_116] for kind, suffix in SPARE_SUFFIX.items()}
     metal = {"trapdoor": ["iron_trapdoor"], "door": ["iron_door"], "gate": []}
@@ -384,6 +466,10 @@ def main():
                 pack["spare"].setdefault(spare_carrier, {})[key] = vis[0]
                 entry = {"client": f"{spare_carrier}[{key}]"}
                 kind = "spare"
+            elif bid in ICE_CARRIER:
+                pack["spare"].setdefault(ICE_CARRIER[bid], {})[st["props"]] = vis[0]
+                entry = {"client": f"{ICE_CARRIER[bid]}[{st['props']}]"}
+                kind = "spare"
             elif full and simple and opaque:
                 kind = "note"
             elif full and simple:
@@ -421,15 +507,24 @@ def main():
                     entry = {"client": f"{slot[0]}[{slot[1]}]"}
                 elif kind == "tripwire":
                     entry = {"client": f"tripwire[{slot}]"}
+            if entry is not None and any("z" in v for v in vis) and kind != "display":
+                raise SystemExit(f"{bid}: older clients cannot turn a carrier around z")
             if entry is None:
                 cls = info["class"]
                 invisible = None
-                if bid not in BER_NO_MODEL and cls not in FALLBACK_ONLY and cls not in EXACT_CLASSES and vis:
-                    invisible = best_invisible(st["collision"], "waterlogged=true" in st["props"], invis)
+                collision = st["collision"]
+                if bid in SHIFTED:
+                    back = SHIFTED[bid]
+                    collision = shifted([[b[0] + back, b[1], b[2] + back, b[3] + back, b[4], b[5] + back] for b in collision])
+                carpet = CARPET_CARRIER.get(bid) if st["collision"] else None
+                if not carpet and bid not in BER_NO_MODEL and cls not in FALLBACK_ONLY and cls not in EXACT_CLASSES and vis:
+                    invisible = best_invisible(collision, "waterlogged=true" in st["props"], st["occludes"], invis)
                 if invisible is not None:
                     fallback = invisible[0]
                     if invisible[3]:
                         pack["spare"].setdefault(invisible[3][0], {})[invisible[3][1]] = {"model": HIDDEN_MODEL}
+                elif carpet:
+                    fallback = carpet
                 elif cls in CLASS_FALLBACK:
                     fb_id = CLASS_FALLBACK[cls][0 if wood else 1]
                     if cls in FALLBACK_ONLY:
@@ -444,6 +539,8 @@ def main():
                 entry = {"client": fallback}
                 if invisible is not None:
                     entry["invisible"] = True
+                elif carpet:
+                    entry["cullable"] = True
                 if cls in FALLBACK_ONLY:
                     counts["fallback"] += 1
                 else:
@@ -465,6 +562,10 @@ def main():
                             pack["displays"][str(cmd)]["tint"] = TINT[bid]
                     if cmd is not None:
                         entry["display"] = cmd
+                        if bid in SHIFTED:
+                            entry["shift"] = True
+                        if invisible is None and fallback not in ("air", *OPAQUE_CARRIERS):
+                            pack["displays"][str(cmd)]["covers"] = True
                         if bid in BER_NO_MODEL:
                             entry["yaw"] = state_yaw(props)
                         entry["proxy"] = pack["displays"][str(cmd)]["proxy"]
@@ -481,7 +582,8 @@ def main():
         bs = blockstate(bid)
         looks = {}
         for key, entry in runtime["blocks"][bid]["states"].items():
-            vis = visual_for(bs, parse_props(key))
+            # only hanging ones fall; the others need the state for its particles
+            vis = visual_for(bs, parse_props(key) | {"vertical_direction": "down"})
             if len(vis) != 1 or "display" not in entry:
                 continue
             vis_key = json.dumps(vis, sort_keys=True)

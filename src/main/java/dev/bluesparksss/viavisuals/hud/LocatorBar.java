@@ -110,8 +110,8 @@ public final class LocatorBar extends PacketListenerAbstract implements Listener
       }
     } else if (type == PacketType.Play.Server.SET_EXPERIENCE) {
       State st = states.get(player.getUniqueId());
-      float progress = new WrapperPlayServerSetExperience(event).getExperienceBar();
       if (st != null) {
+        float progress = new WrapperPlayServerSetExperience(event).getExperienceBar();
         if (!Float.isNaN(st.lastProgress) && st.lastProgress != progress) {
           st.xpChangedAt = tick;
         }
@@ -122,10 +122,10 @@ public final class LocatorBar extends PacketListenerAbstract implements Listener
       if (st != null) {
         st.waypoints.clear();
       }
-    } else if (type == PacketType.Play.Server.ACTION_BAR
-        || (type == PacketType.Play.Server.SYSTEM_CHAT_MESSAGE && new WrapperPlayServerSystemChatMessage(event).isOverlay())) {
+    } else if (type == PacketType.Play.Server.ACTION_BAR || type == PacketType.Play.Server.SYSTEM_CHAT_MESSAGE) {
       State st = states.get(player.getUniqueId());
-      if (st != null && !st.waypoints.isEmpty()) {
+      if (st != null && !st.waypoints.isEmpty()
+          && (type == PacketType.Play.Server.ACTION_BAR || new WrapperPlayServerSystemChatMessage(event).isOverlay())) {
         Component text = type == PacketType.Play.Server.ACTION_BAR
             ? new WrapperPlayServerActionBar(event).getActionBarText()
             : new WrapperPlayServerSystemChatMessage(event).getMessage();
@@ -148,9 +148,18 @@ public final class LocatorBar extends PacketListenerAbstract implements Listener
     }
     var action = new WrapperPlayClientEntityAction(event).getAction();
     if (action == WrapperPlayClientEntityAction.Action.START_JUMPING_WITH_HORSE) {
-      st.jumping = true;
-    } else if (action == WrapperPlayClientEntityAction.Action.STOP_JUMPING_WITH_HORSE) {
-      st.jumping = false;
+      st.jumpUntil = tick + JUMP_COOLDOWN_TICKS;
+    }
+  }
+
+  /** The dash of a ridden mob is charged on the experience bar, which this bar covers. */
+  public void jumpCharging(UUID viewer, boolean charging) {
+    State st = states.get(viewer);
+    if (st == null || st.jumping == charging) {
+      return;
+    }
+    st.jumping = charging;
+    if (!charging) {
       st.jumpUntil = tick + JUMP_COOLDOWN_TICKS;
     }
   }

@@ -3,95 +3,193 @@ package dev.bluesparksss.viavisuals.block;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState;
 import io.github.retrooper.packetevents.util.SpigotConversionUtil;
-import org.bukkit.Chunk;
 import org.bukkit.ChunkSnapshot;
 import org.bukkit.Material;
 import org.bukkit.World;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLongArray;
 
 public final class DisplayOcclusion {
 
-  private static final double NEAR_SQ = 16.0;
-  private static final double INSET = 0.12;
-  private static final int MAX_STEPS = 160;
+  record Area(int min, int max, Map<Long, Grid> grids) {
+
+    AtomicLongArray bits(long key) {
+      Grid grid = grids.get(key);
+      return grid == null ? null : grid.bits;
+    }
+  }
+
+  /** Lives as long as one of its viewers has the chunk, because only their packets keep it up to date. */
+  static final class Grid {
+    private final Set<UUID> viewers = new HashSet<>();
+    private final List<Integer> late = new ArrayList<>();
+    private volatile AtomicLongArray bits;
+  }
+
+  /** A grid that still needs its blocks: capture on the main thread, fill on any thread. */
+  static final class Build {
+    private final Area area;
+    private final Grid grid;
+    private final int cx;
+    private final int cz;
+    private ChunkSnapshot snap;
+
+    private Build(Area area, Grid grid, int cx, int cz) {
+      this.area = area;
+      this.grid = grid;
+      this.cx = cx;
+      this.cz = cz;
+    }
+
+    void capture(World world) {
+      snap = world.getChunkAt(cx, cz).getChunkSnapshot(false, false, false);
+    }
+  }
 
   private final ClientVersion version;
-  private final Map<UUID, Map<Long, AtomicLongArray>> worlds = new ConcurrentHashMap<>();
-  private final Map<UUID, int[]> heights = new ConcurrentHashMap<>();
+  private final Map<UUID, Area> areas = new ConcurrentHashMap<>();
   private volatile byte[] stateOpacity = new byte[32768];
+  private final byte[] matOpacity = new byte[Material.values().length];
 
   public DisplayOcclusion(ClientVersion version) {
     this.version = version;
   }
 
-  public boolean ensure(World world, int cx, int cz) {
-    Map<Long, AtomicLongArray> chunks = worlds.computeIfAbsent(world.getUID(), k -> new ConcurrentHashMap<>());
-    long key = chunkKey(cx, cz);
-    if (chunks.containsKey(key) || !world.isChunkLoaded(cx, cz)) {
-      return false;
+  boolean join(World world, UUID viewer, int cx, int cz) {
+    Area area = areas.get(world.getUID());
+    return area != null && area.grids().computeIfPresent(chunkKey(cx, cz), (key, grid) -> {
+      grid.viewers.add(viewer);
+      return grid;
+    }) != null;
+  }
+
+  Build claim(World world, UUID viewer, int cx, int cz) {
+    if (!world.isChunkLoaded(cx, cz)) {
+      return null;
     }
-    Chunk chunk = world.getChunkAt(cx, cz);
-    ChunkSnapshot snap = chunk.getChunkSnapshot(false, false, false);
-    int min = world.getMinHeight();
-    int max = world.getMaxHeight();
-    heights.put(world.getUID(), new int[] {min, max});
-    AtomicLongArray bits = new AtomicLongArray(((max - min) * 256 + 63) / 64);
-    for (int y = min; y < max; y++) {
+    Area area = areas.compute(world.getUID(), (id, old) ->
+        old != null && old.min() == world.getMinHeight() && old.max() == world.getMaxHeight() ? old
+            : new Area(world.getMinHeight(), world.getMaxHeight(), new ConcurrentHashMap<>()));
+    Grid grid = new Grid();
+    grid.viewers.add(viewer);
+    area.grids().put(chunkKey(cx, cz), grid);
+    return new Build(area, grid, cx, cz);
+  }
+
+  void drop(Build build) {
+    build.area.grids().remove(chunkKey(build.cx, build.cz), build.grid);
+  }
+
+  void fill(Build build) {
+    Area area = build.area;
+    Grid grid = build.grid;
+    if (area.grids().get(chunkKey(build.cx, build.cz)) != grid) {
+      return;
+    }
+    int height = area.max() - area.min();
+    long[] words = new long[(height * 256 + 63) / 64];
+    for (int y = 0; y < height; y++) {
       for (int z = 0; z < 16; z++) {
         for (int x = 0; x < 16; x++) {
-          if (hidesDisplays(snap.getBlockType(x, y, z))) {
-            int idx = ((y - min) << 8) | (z << 4) | x;
-            bits.set(idx >> 6, bits.get(idx >> 6) | (1L << (idx & 63)));
+          if (opaqueMaterial(build.snap.getBlockType(x, y + area.min(), z))) {
+            int idx = index(x, y, z);
+            words[idx >> 6] |= 1L << (idx & 63);
           }
         }
       }
     }
-    chunks.put(key, bits);
-    return true;
+    AtomicLongArray bits = new AtomicLongArray(words);
+    synchronized (grid) {
+      for (int change : grid.late) {
+        put(bits, change >> 1, (change & 1) != 0);
+      }
+      grid.late.clear();
+      grid.bits = bits;
+    }
   }
 
   public void onBlock(World world, int x, int y, int z, int serverState) {
-    Map<Long, AtomicLongArray> chunks = worlds.get(world.getUID());
-    if (chunks == null) {
+    Area area = areas.get(world.getUID());
+    if (area == null || y < area.min() || y >= area.max()) {
       return;
     }
-    AtomicLongArray bits = chunks.get(chunkKey(x >> 4, z >> 4));
-    int[] range = heights.get(world.getUID());
-    if (bits == null || range == null || y < range[0] || y >= range[1]) {
+    Grid grid = area.grids().get(chunkKey(x >> 4, z >> 4));
+    if (grid == null) {
       return;
     }
-    int idx = ((y - range[0]) << 8) | ((z & 15) << 4) | (x & 15);
-    int word = idx >> 6;
+    int idx = index(x, y - area.min(), z);
+    boolean opaque = opaqueState(serverState);
+    AtomicLongArray bits = grid.bits;
+    if (bits == null) {
+      synchronized (grid) {
+        bits = grid.bits;
+        if (bits == null) {
+          grid.late.add(idx << 1 | (opaque ? 1 : 0));
+          return;
+        }
+      }
+    }
+    put(bits, idx, opaque);
+  }
+
+  private static void put(AtomicLongArray bits, int idx, boolean opaque) {
     long mask = 1L << (idx & 63);
-    if (opaqueState(serverState)) {
-      bits.getAndUpdate(word, old -> old | mask);
+    if (opaque) {
+      bits.getAndUpdate(idx >> 6, old -> old | mask);
     } else {
-      bits.getAndUpdate(word, old -> old & ~mask);
+      bits.getAndUpdate(idx >> 6, old -> old & ~mask);
     }
   }
 
-  public void invalidate(World world, int cx, int cz) {
-    Map<Long, AtomicLongArray> chunks = worlds.get(world.getUID());
-    if (chunks != null) {
-      chunks.remove(chunkKey(cx, cz));
+  /** A chunk that arrives again at somebody who has it can hold changes that were never sent as block changes. */
+  public void resent(World world, UUID viewer, int cx, int cz) {
+    Area area = areas.get(world.getUID());
+    if (area != null) {
+      area.grids().computeIfPresent(chunkKey(cx, cz), (key, grid) -> grid.viewers.contains(viewer) ? null : grid);
     }
   }
 
-  public void unloadChunk(World world, int cx, int cz) {
-    invalidate(world, cx, cz);
+  public void unloadChunk(World world, UUID viewer, int cx, int cz) {
+    Area area = areas.get(world.getUID());
+    if (area != null) {
+      area.grids().computeIfPresent(chunkKey(cx, cz), (key, grid) -> without(grid, viewer));
+    }
+  }
+
+  public void forgetViewer(UUID viewer) {
+    for (Area area : areas.values()) {
+      for (Long key : area.grids().keySet()) {
+        area.grids().computeIfPresent(key, (k, grid) -> without(grid, viewer));
+      }
+    }
+  }
+
+  private static Grid without(Grid grid, UUID viewer) {
+    grid.viewers.remove(viewer);
+    return grid.viewers.isEmpty() ? null : grid;
   }
 
   public void forgetWorld(UUID world) {
-    worlds.remove(world);
-    heights.remove(world);
+    areas.remove(world);
   }
 
   private static boolean hidesDisplays(Material mat) {
     return mat.isOccluding() && mat != Material.BARRIER;
+  }
+
+  private boolean opaqueMaterial(Material mat) {
+    int id = mat.ordinal();
+    if (matOpacity[id] == 0) {
+      matOpacity[id] = (byte) (hidesDisplays(mat) ? 2 : 1);
+    }
+    return matOpacity[id] == 2;
   }
 
   private boolean opaqueState(int id) {
@@ -120,95 +218,28 @@ public final class DisplayOcclusion {
   }
 
   public boolean isOpaque(UUID world, int x, int y, int z) {
-    Map<Long, AtomicLongArray> chunks = worlds.get(world);
-    int[] range = heights.get(world);
-    return chunks != null && range != null && opaque(chunks, range, x, y, z);
-  }
-
-  private boolean opaque(Map<Long, AtomicLongArray> chunks, int[] range, int x, int y, int z) {
-    if (y < range[0] || y >= range[1]) {
-      return false;
-    }
-    AtomicLongArray bits = chunks.get(chunkKey(x >> 4, z >> 4));
+    Area area = areas.get(world);
+    AtomicLongArray bits = area == null || y < area.min() || y >= area.max() ? null : area.bits(chunkKey(x >> 4, z >> 4));
     if (bits == null) {
       return false;
     }
-    int idx = ((y - range[0]) << 8) | ((z & 15) << 4) | (x & 15);
+    int idx = index(x, y - area.min(), z);
     return (bits.get(idx >> 6) & (1L << (idx & 63))) != 0;
   }
 
+  EyeRays rays(UUID world, double ex, double ey, double ez) {
+    return new EyeRays(areas.getOrDefault(world, new Area(0, 0, Map.of())), ex, ey, ez);
+  }
+
   public boolean visible(UUID world, double ex, double ey, double ez, int x, int y, int z) {
-    Map<Long, AtomicLongArray> chunks = worlds.get(world);
-    int[] range = heights.get(world);
-    if (chunks == null || range == null) {
-      return true;
-    }
-    double dx = x + 0.5 - ex;
-    double dy = y + 0.5 - ey;
-    double dz = z + 0.5 - ez;
-    if (dx * dx + dy * dy + dz * dz < NEAR_SQ) {
-      return true;
-    }
-    if (opaque(chunks, range, x + 1, y, z) && opaque(chunks, range, x - 1, y, z) && opaque(chunks, range, x, y + 1, z)
-        && opaque(chunks, range, x, y - 1, z) && opaque(chunks, range, x, y, z + 1) && opaque(chunks, range, x, y, z - 1)) {
-      return false;
-    }
-    if (!clear(chunks, range, ex, ey, ez, x + 0.5, y + 0.5, z + 0.5, x, y, z)) {
-      for (int i = 0; i < 8; i++) {
-        double px = x + ((i & 1) == 0 ? INSET : 1 - INSET);
-        double py = y + ((i & 2) == 0 ? INSET : 1 - INSET);
-        double pz = z + ((i & 4) == 0 ? INSET : 1 - INSET);
-        if (clear(chunks, range, ex, ey, ez, px, py, pz, x, y, z)) {
-          return true;
-        }
-      }
-      return false;
-    }
-    return true;
+    return rays(world, ex, ey, ez).visible(x, y, z, false);
   }
 
-  private boolean clear(Map<Long, AtomicLongArray> chunks, int[] range, double sx, double sy, double sz,
-                        double tx, double ty, double tz, int bx, int by, int bz) {
-    double dx = tx - sx;
-    double dy = ty - sy;
-    double dz = tz - sz;
-    int ix = (int) Math.floor(sx);
-    int iy = (int) Math.floor(sy);
-    int iz = (int) Math.floor(sz);
-    int endX = (int) Math.floor(tx);
-    int endY = (int) Math.floor(ty);
-    int endZ = (int) Math.floor(tz);
-    int stepX = dx > 0 ? 1 : -1;
-    int stepY = dy > 0 ? 1 : -1;
-    int stepZ = dz > 0 ? 1 : -1;
-    double tMaxX = dx == 0 ? Double.MAX_VALUE : ((dx > 0 ? ix + 1 - sx : sx - ix) / Math.abs(dx));
-    double tMaxY = dy == 0 ? Double.MAX_VALUE : ((dy > 0 ? iy + 1 - sy : sy - iy) / Math.abs(dy));
-    double tMaxZ = dz == 0 ? Double.MAX_VALUE : ((dz > 0 ? iz + 1 - sz : sz - iz) / Math.abs(dz));
-    double tDeltaX = dx == 0 ? Double.MAX_VALUE : 1.0 / Math.abs(dx);
-    double tDeltaY = dy == 0 ? Double.MAX_VALUE : 1.0 / Math.abs(dy);
-    double tDeltaZ = dz == 0 ? Double.MAX_VALUE : 1.0 / Math.abs(dz);
-    for (int step = 0; step < MAX_STEPS; step++) {
-      if (tMaxX < tMaxY && tMaxX < tMaxZ) {
-        ix += stepX;
-        tMaxX += tDeltaX;
-      } else if (tMaxY < tMaxZ) {
-        iy += stepY;
-        tMaxY += tDeltaY;
-      } else {
-        iz += stepZ;
-        tMaxZ += tDeltaZ;
-      }
-      if ((ix == bx && iy == by && iz == bz) || (ix == endX && iy == endY && iz == endZ)) {
-        return true;
-      }
-      if (opaque(chunks, range, ix, iy, iz)) {
-        return false;
-      }
-    }
-    return true;
+  static int index(int x, int up, int z) {
+    return up << 8 | (z & 15) << 4 | x & 15;
   }
 
-  private static long chunkKey(int cx, int cz) {
+  static long chunkKey(int cx, int cz) {
     return ((long) cx << 32) | (cz & 0xFFFFFFFFL);
   }
 }

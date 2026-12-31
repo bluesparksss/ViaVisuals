@@ -1,5 +1,6 @@
 package dev.bluesparksss.viavisuals.item;
 
+import com.github.retrooper.packetevents.protocol.item.type.ItemType;
 import com.google.common.collect.Multimap;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import dev.bluesparksss.viavisuals.item.ItemCatalog.ItemEntry;
@@ -29,28 +30,39 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class ItemTranslator {
 
   public static final ProtocolVersion COMPONENTS = ProtocolVersion.v1_20_5;
+  public static final ProtocolVersion ITEM_DEFINITIONS = ProtocolVersion.v1_21_4;
+  private static final NamespacedKey SPEAR_DEFINITION = new NamespacedKey("viavisuals", "spear");
   private static final boolean META_COMPONENTS =
       dev.bluesparksss.viavisuals.compat.RegistrySince.serverVersion().newerThanOrEqualTo(COMPONENTS);
   private static final int BUNDLE_LORE_LINES = 12;
   private static final boolean DATA_COMPONENT_API = classExists("io.papermc.paper.datacomponent.DataComponentTypes");
 
-  public record Context(boolean inHand, int spearFrameCmd, boolean displayOnly) {
+  public record Context(boolean inHand, int spearFrameCmd, boolean displayOnly, boolean ofPlayer) {
 
     public static final Context INVENTORY = new Context(false, -1);
     public static final Context HELD = new Context(true, -1);
-    public static final Context RECIPE = new Context(false, -1, true);
+    /** A mob's arm hangs like on the newest version, only a player's own spear is turned for the arm of an old client. */
+    public static final Context MOB = new Context(true, -2);
+    public static final Context RECIPE = new Context(false, -1, true, false);
 
     public Context(boolean inHand, int spearFrameCmd) {
-      this(inHand, spearFrameCmd, false);
+      this(inHand, spearFrameCmd, false, false);
+    }
+
+    /** In the hand of another player: a spear becomes a shield there, whose use raises the arm. */
+    public static Context seen(int spearFrameCmd) {
+      return new Context(true, spearFrameCmd, true, true);
     }
   }
 
   private final ItemCatalog catalog;
   private final NamespacedKey origKey;
+  private final Map<ItemType, Kind> kinds = new ConcurrentHashMap<>();
   private volatile ArmorTrims trims;
 
   public ItemTranslator(JavaPlugin plugin, ItemCatalog catalog) {
@@ -82,8 +94,30 @@ public final class ItemTranslator {
     return plain;
   }
 
+  private record Kind(ItemEntry entry, boolean dressed) {
+  }
+
+  /** A quick look at the type: false for everything that is sent as it is. */
+  public boolean mayNeedTranslation(ItemType type, ProtocolVersion client) {
+    Kind kind = kinds.computeIfAbsent(type, this::kindOf);
+    return kind.dressed() || kind.entry() != null && !ItemCatalog.isNative(kind.entry(), client);
+  }
+
+  private Kind kindOf(ItemType type) {
+    String id = type.getName().getKey();
+    Material mat = Material.matchMaterial(id);
+    ItemEntry ent = mat == null ? null : catalog.entry(mat).filter(e -> !e.retexture()).orElse(null);
+    boolean dressed = mat == null || id.endsWith("potion") || id.equals("tipped_arrow") || id.endsWith("_helmet")
+        || id.endsWith("_chestplate") || id.endsWith("_leggings") || id.endsWith("_boots");
+    return new Kind(ent, dressed);
+  }
+
   public boolean needsTranslation(ItemStack srv, ProtocolVersion client) {
-    return proxyEntry(srv, client).isPresent();
+    return proxyEntry(srv, client).isPresent() || knownItem(srv, client) && NewPotions.unknownTo(srv, client);
+  }
+
+  private static boolean knownItem(ItemStack srv, ProtocolVersion client) {
+    return srv != null && client != null && !srv.getType().isAir();
   }
 
   public ItemStack toClient(ItemStack srv, ProtocolVersion client) {
@@ -93,10 +127,11 @@ public final class ItemTranslator {
   public ItemStack toClient(ItemStack srv, ProtocolVersion client, Context ctx) {
     Optional<ItemEntry> entOpt = proxyEntry(srv, client);
     if (entOpt.isEmpty()) {
-      return srv;
+      return knownItem(srv, client) && NewPotions.unknownTo(srv, client) ? potion(srv, ctx) : srv;
     }
     ItemEntry ent = entOpt.get();
-    ItemStack out = new ItemStack(ent.proxy(), srv.getAmount());
+    boolean shield = ent.spear() != null && ctx.ofPlayer();
+    ItemStack out = new ItemStack(shield ? Material.SHIELD : ent.proxy(), srv.getAmount());
     ItemMeta src = srv.getItemMeta();
     ItemMeta dst = out.getItemMeta();
     if (dst == null) {
@@ -107,8 +142,13 @@ public final class ItemTranslator {
     if (ent.spear() != null) {
       if (ctx.spearFrameCmd() > 0) {
         cmd = ctx.spearFrameCmd();
+      } else if (ctx.equals(Context.MOB)) {
+        cmd = ent.spear().mobCmd();
       } else if (ctx.inHand()) {
         cmd = ent.spear().inHandCmd();
+      }
+      if (ctx.inHand() && !shield && client.newerThanOrEqualTo(ITEM_DEFINITIONS)) {
+        dst.setItemModel(SPEAR_DEFINITION);
       }
     }
     dst.setCustomModelData(cmd);
@@ -117,7 +157,7 @@ public final class ItemTranslator {
     if (name != null) {
       dst.displayName(name);
     } else {
-      Component vanilla = Component.translatable(srv.getType().translationKey())
+      Component vanilla = Component.translatable(nameKey(srv.getType()))
           .color(rarityColor(srv)).decoration(TextDecoration.ITALIC, false);
       if (META_COMPONENTS) {
         dst.itemName(vanilla);
@@ -126,7 +166,7 @@ public final class ItemTranslator {
       }
     }
     if (src != null) {
-      List<Component> lore = new ArrayList<>();
+      List<Component> lore = new ArrayList<>(Descriptions.of(srv, src));
       if (src.hasLore()) {
         lore.addAll(src.lore());
       }
@@ -170,6 +210,23 @@ public final class ItemTranslator {
     return out;
   }
 
+  private ItemStack potion(ItemStack srv, Context ctx) {
+    ItemStack out = srv.clone();
+    ItemMeta meta = NewPotions.describe(srv);
+    if (!ctx.displayOnly()) {
+      meta.getPersistentDataContainer().set(origKey, PersistentDataType.BYTE_ARRAY, srv.serializeAsBytes());
+    }
+    out.setItemMeta(meta);
+    return out;
+  }
+
+  /** Newer clients read the names of these from a second key; the first one only says what kind of item it is. */
+  private static String nameKey(Material type) {
+    String key = type.translationKey();
+    return key.endsWith("_smithing_template") || key.endsWith(".flow_banner_pattern") || key.endsWith(".guster_banner_pattern")
+        ? key + ".new" : key;
+  }
+
   private static List<Component> bundleLore(BundleMeta bundle) {
     List<Component> out = new ArrayList<>();
     for (ItemStack inner : bundle.getItems()) {
@@ -178,7 +235,7 @@ public final class ItemTranslator {
         break;
       }
       out.add(Component.text(inner.getAmount() + "x ", NamedTextColor.GRAY)
-          .append(Component.translatable(inner.getType().translationKey()))
+          .append(Component.translatable(nameKey(inner.getType())))
           .decoration(TextDecoration.ITALIC, false));
     }
     return out;

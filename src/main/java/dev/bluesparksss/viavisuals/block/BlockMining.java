@@ -6,10 +6,12 @@ import com.github.retrooper.packetevents.event.PacketListenerPriority;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.protocol.attribute.Attributes;
+import com.github.retrooper.packetevents.netty.channel.ChannelHelper;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.DiggingAction;
 import com.github.retrooper.packetevents.protocol.potion.PotionTypes;
 import com.github.retrooper.packetevents.protocol.player.User;
+import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState;
 import com.github.retrooper.packetevents.util.Vector3i;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerDigging;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerAcknowledgeBlockChanges;
@@ -20,6 +22,7 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerUp
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import dev.bluesparksss.viavisuals.display.ProxyEntities;
 import dev.bluesparksss.viavisuals.version.VersionManager;
+import dev.bluesparksss.viavisuals.world.HeightWindow;
 import io.github.retrooper.packetevents.util.SpigotConversionUtil;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
@@ -48,18 +51,28 @@ public final class BlockMining extends PacketListenerAbstract {
   private static final PotionEffectType FATIGUE = PotionEffectType.getByKey(org.bukkit.NamespacedKey.minecraft("mining_fatigue"));
 
   private record Session(Block block, int crackId, double progress, int stage, BlockCatalog.Mapping map, int ticks,
-                         int notBefore, long started) {
+                         int notBefore, long started, int owed) {
+  }
+
+  /** {@code soft}: the client breaks the carrier at once and then digs at whatever is behind it. */
+  private record Start(Vector3i pos, boolean soft) {
   }
 
   private static final int NEXT_BREAK_TICKS = 7;
-  private int counter;
+  private static final int SWING_GAP = 2;
+  private static final int PAUSE_AFTER = 10;
+  private static final int GIVE_UP_AFTER = 100;
+  private volatile int counter;
 
   private final JavaPlugin plugin;
   private final BlockCatalog catalog;
   private final Map<UUID, Session> sessions = new ConcurrentHashMap<>();
+  private final Map<UUID, Start> starts = new ConcurrentHashMap<>();
   private final Set<UUID> slowed = ConcurrentHashMap.newKeySet();
   private final Map<UUID, Object[]> realBreakSpeed = new ConcurrentHashMap<>();
   private final Map<UUID, Integer> lastBreak = new ConcurrentHashMap<>();
+  private final Map<UUID, Integer> lastSwing = new ConcurrentHashMap<>();
+  private final Map<UUID, List<WrapperPlayClientPlayerDigging>> waiting = new ConcurrentHashMap<>();
   private BlockEffects effects;
 
   public BlockMining(JavaPlugin plugin, BlockCatalog catalog) {
@@ -75,7 +88,14 @@ public final class BlockMining extends PacketListenerAbstract {
 
   @Override
   public void onPacketReceive(PacketReceiveEvent event) {
-    if (event.getPacketType() != PacketType.Play.Client.PLAYER_DIGGING) {
+    var type = event.getPacketType();
+    if (type == PacketType.Play.Client.ANIMATION || type == PacketType.Play.Client.PUNCH) {
+      if (event.getUser().getUUID() != null) {
+        lastSwing.computeIfPresent(event.getUser().getUUID(), (id, at) -> counter);
+      }
+      return;
+    }
+    if (type != PacketType.Play.Client.PLAYER_DIGGING) {
       return;
     }
     Player player = event.getPlayer();
@@ -86,6 +106,13 @@ public final class BlockMining extends PacketListenerAbstract {
     WrapperPlayClientPlayerDigging pkt = new WrapperPlayClientPlayerDigging(event);
     DiggingAction action = pkt.getAction();
     Vector3i pos = pkt.getBlockPosition();
+    List<WrapperPlayClientPlayerDigging> queued = waiting.get(player.getUniqueId());
+    if (queued != null && (action == DiggingAction.START_DIGGING || action == DiggingAction.CANCELLED_DIGGING
+        || action == DiggingAction.FINISHED_DIGGING)) {
+      event.setCancelled(true);
+      queued.add(asSeen(event.getUser(), pkt));
+      return;
+    }
     Session cur = sessions.get(player.getUniqueId());
     boolean samePos = cur != null && cur.block().getX() == pos.getX() && cur.block().getY() == pos.getY()
         && cur.block().getZ() == pos.getZ();
@@ -93,8 +120,23 @@ public final class BlockMining extends PacketListenerAbstract {
       case START_DIGGING -> {
         int seq = pkt.getSequence();
         BlockFace face = bukkitFace(pkt.getBlockFace());
+        Integer swung = lastSwing.put(player.getUniqueId(), counter);
         if (samePos) {
           event.setCancelled(true);
+          boolean anew = swung != null && counter - swung > PAUSE_AFTER;
+          Bukkit.getScheduler().runTask(plugin, () -> {
+            if (anew) {
+              sessions.computeIfPresent(player.getUniqueId(), (id, ses) -> new Session(ses.block(), ses.crackId(), 0, ses.stage(), ses.map(), 0, counter + 1, counter, 0));
+            }
+            refuse(player, cur.block(), seq);
+          });
+          return;
+        }
+        Start begun = starts.get(player.getUniqueId());
+        if (cur != null && soft(cur.map()) || begun != null && begun.soft() && !begun.pos().equals(pos)) {
+          event.setCancelled(true);
+          waiting.put(player.getUniqueId(), new ArrayList<>(List.of(asSeen(event.getUser(), pkt))));
+          Bukkit.getScheduler().runTask(plugin, () -> behind(player, pos, seq));
           return;
         }
         if (cur != null) {
@@ -109,23 +151,32 @@ public final class BlockMining extends PacketListenerAbstract {
           return;
         }
         int state = SpigotConversionUtil.fromBukkitBlockData(block.getBlockData()).getGlobalId();
-        if (catalog.mappingFor(state, proto.get()) == null || block.getBreakSpeed(player) >= 1.0f
+        BlockCatalog.Mapping map = catalog.mappingFor(state, proto.get());
+        if (map == null || block.getBreakSpeed(player) >= 1.0f
             || vanillaRejects(player, block)) {
           return;
         }
         event.setCancelled(true);
         slowDown(player, proto.get());
-        Bukkit.getScheduler().runTask(plugin, () -> begin(player, block, face, seq));
+        starts.put(player.getUniqueId(), new Start(pos, soft(map)));
+        Bukkit.getScheduler().runTask(plugin, () -> begin(player, block, pos, face, seq));
       }
       case CANCELLED_DIGGING -> {
-        if (samePos) {
+        Start begun = starts.get(player.getUniqueId());
+        if (begun != null && begun.pos().equals(pos)) {
+          starts.remove(player.getUniqueId(), begun);
+          event.setCancelled(true);
+        } else if (samePos) {
           event.setCancelled(true);
           Bukkit.getScheduler().runTask(plugin, () -> abort(player));
+        } else if (cur != null && soft(cur.map())) {
+          event.setCancelled(true);
         }
       }
       case FINISHED_DIGGING -> {
         if (samePos) {
           event.setCancelled(true);
+          Bukkit.getScheduler().runTask(plugin, () -> player.sendBlockChange(cur.block().getLocation(), cur.block().getBlockData()));
         }
       }
       default -> {
@@ -180,10 +231,58 @@ public final class BlockMining extends PacketListenerAbstract {
     player.sendBlockChange(block.getLocation(), block.getBlockData());
   }
 
-  private void begin(Player player, Block block, BlockFace face, int seq) {
+  private static boolean soft(BlockCatalog.Mapping map) {
+    return map != null && WrappedBlockState.getByGlobalId(
+        PacketEvents.getAPI().getServerManager().getVersion().toClientVersion(), map.clientState()).getType().getHardness() == 0f;
+  }
+
+  /** A dig at another block while a soft carrier is being mined: still the same block when the player looks at it. */
+  private void behind(Player player, Vector3i pos, int seq) {
+    UUID id = player.getUniqueId();
+    Object channel = PacketEvents.getAPI().getPlayerManager().getChannel(player);
+    if (!player.isOnline() || channel == null) {
+      waiting.remove(id);
+      return;
+    }
+    Session cur = sessions.get(player.getUniqueId());
+    if (cur != null && cur.block().equals(player.getTargetBlockExact(6))) {
+      ChannelHelper.runInEventLoop(channel, () -> waiting.remove(id));
+      Block other = loadedBlock(player.getWorld(), pos);
+      if (other != null) {
+        refuse(player, other, seq);
+      }
+      player.sendBlockChange(cur.block().getLocation(), cur.block().getBlockData());
+      return;
+    }
+    abort(player);
+    ChannelHelper.runInEventLoop(channel, () -> {
+      List<WrapperPlayClientPlayerDigging> digs = waiting.remove(id);
+      if (digs != null) {
+        digs.forEach(dig -> PacketEvents.getAPI().getPlayerManager().receivePacket(player, dig));
+      }
+    });
+  }
+
+  /** A replayed packet passes the height window again, so it needs the height the client sees. */
+  private static WrapperPlayClientPlayerDigging asSeen(User user, WrapperPlayClientPlayerDigging pkt) {
+    HeightWindow.Frame frame = HeightWindow.frame(user);
+    Vector3i pos = frame == null ? pkt.getBlockPosition() : pkt.getBlockPosition().subtract(0, frame.inLo(), 0);
+    return new WrapperPlayClientPlayerDigging(pkt.getAction(), pos, pkt.getBlockFace(), pkt.getSequence());
+  }
+
+  private void begin(Player player, Block block, Vector3i pos, BlockFace face, int seq) {
     if (!player.isOnline()) {
       return;
     }
+    Start wanted = starts.get(player.getUniqueId());
+    if (wanted == null || !wanted.pos().equals(pos)) {
+      refuse(player, block, seq);
+      if (wanted == null) {
+        speedUp(player);
+      }
+      return;
+    }
+    starts.remove(player.getUniqueId(), wanted);
     if (!interactAllowed(player, block, face)) {
       refuse(player, block, seq);
       speedUp(player);
@@ -195,8 +294,8 @@ public final class BlockMining extends PacketListenerAbstract {
     proto.ifPresent(client -> slowDown(player, client));
     Integer last = lastBreak.get(player.getUniqueId());
     int notBefore = Math.max(counter + 1, last == null ? 0 : last + NEXT_BREAK_TICKS);
-    sessions.put(player.getUniqueId(), new Session(block, ProxyEntities.nextId(), 0, -1, map, 0, notBefore, counter));
-    player.sendBlockChange(block.getLocation(), block.getBlockData());
+    sessions.put(player.getUniqueId(), new Session(block, ProxyEntities.nextId(), 0, -1, map, 0, notBefore, counter, 0));
+    refuse(player, block, seq);
   }
 
   private static boolean hasBreakAttribute(ProtocolVersion client) {
@@ -286,6 +385,7 @@ public final class BlockMining extends PacketListenerAbstract {
       Player player = Bukkit.getPlayer(ent.getKey());
       Session ses = ent.getValue();
       if (player == null || !player.isOnline() || ses.block().getType().isAir()
+          || !player.getWorld().equals(ses.block().getWorld())
           || player.getLocation().distanceSquared(ses.block().getLocation().add(0.5, 0.5, 0.5)) > 64) {
         abort(player, ent.getKey());
         continue;
@@ -293,7 +393,25 @@ public final class BlockMining extends PacketListenerAbstract {
       if (counter < ses.notBefore()) {
         continue;
       }
-      double progress = ses.progress() + ses.block().getBreakSpeed(player);
+      // a client that broke the carrier itself never says that the button was released, but it stops swinging
+      int quiet = counter - lastSwing.getOrDefault(ent.getKey(), counter);
+      if (quiet > GIVE_UP_AFTER) {
+        abort(player, ent.getKey());
+        player.sendBlockChange(ses.block().getLocation(), ses.block().getBlockData());
+        continue;
+      }
+      if (quiet > PAUSE_AFTER) {
+        if (ses.stage() >= 0 || ses.owed() > 0) {
+          broadcastCrack(ses.block(), ses.crackId(), -1);
+          sessions.replace(ent.getKey(), ses, new Session(ses.block(), ses.crackId(), ses.progress(), -1, ses.map(), ses.ticks(), ses.notBefore(), ses.started(), 0));
+        }
+        continue;
+      }
+      if (quiet > SWING_GAP) {
+        sessions.replace(ent.getKey(), ses, new Session(ses.block(), ses.crackId(), ses.progress(), ses.stage(), ses.map(), ses.ticks(), ses.notBefore(), ses.started(), ses.owed() + 1));
+        continue;
+      }
+      double progress = ses.progress() + ses.block().getBreakSpeed(player) * (1 + ses.owed());
       if (progress >= 1.0) {
         Block block = ses.block();
         int before = SpigotConversionUtil.fromBukkitBlockData(block.getBlockData()).getGlobalId();
@@ -331,7 +449,7 @@ public final class BlockMining extends PacketListenerAbstract {
       if (effects != null && ses.map() != null && ses.ticks() % 4 == 0) {
         effects.hitFeedback(player, ses.map(), ses.block().getLocation());
       }
-      sessions.put(ent.getKey(), new Session(ses.block(), ses.crackId(), progress, stage, ses.map(), ses.ticks() + 1, ses.notBefore(), ses.started()));
+      sessions.put(ent.getKey(), new Session(ses.block(), ses.crackId(), progress, stage, ses.map(), ses.ticks() + 1, ses.notBefore(), ses.started(), 0));
     }
   }
 
@@ -366,10 +484,16 @@ public final class BlockMining extends PacketListenerAbstract {
     }
   }
 
+  public void shutdown() {
+    Bukkit.getOnlinePlayers().forEach(this::abort);
+  }
+
   public void forget(UUID viewer) {
     sessions.remove(viewer);
+    starts.remove(viewer);
     slowed.remove(viewer);
     realBreakSpeed.remove(viewer);
     lastBreak.remove(viewer);
+    lastSwing.remove(viewer);
   }
 }

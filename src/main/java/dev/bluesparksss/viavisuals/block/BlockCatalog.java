@@ -8,22 +8,30 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import dev.bluesparksss.viavisuals.compat.RegistrySince;
+import io.github.retrooper.packetevents.util.SpigotConversionUtil;
 import org.bukkit.Material;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
 
 public final class BlockCatalog {
 
   public record Mapping(ProtocolVersion since, int clientState, int displayCmd, Material displayProxy, float yaw,
                         boolean cullable, String sound, String carrierSound, String blockId, boolean untintedParticle,
-                        int fallingState, int lightState, boolean emits) {
+                        int fallingState, int lightState, int light, boolean shifted) {
+
+    public boolean emits() {
+      return light > 0;
+    }
+
 
     public boolean hasDisplay() {
       return displayCmd > 0;
@@ -35,6 +43,9 @@ public final class BlockCatalog {
   private final Map<Integer, String> blockOfCmd = new HashMap<>();
   private final Map<Integer, Integer> canonical = new HashMap<>();
   private int structureVoid;
+  private Mapping[] mappings;
+  private int[] canon;
+  private final Map<ProtocolVersion, boolean[]> touched = new ConcurrentHashMap<>();
 
   private BlockCatalog(ClientVersion serverVer) {
     this.serverVer = serverVer;
@@ -72,29 +83,46 @@ public final class BlockCatalog {
           continue;
         }
         Material proxy = display ? Material.matchMaterial(ent.get("proxy").getAsString()) : null;
-        boolean cullable = display && ("air".equals(client) || "barrier".equals(client) || ent.has("invisible"));
+        boolean cullable = display && ("air".equals(client) || "barrier".equals(client) || ent.has("invisible")
+            || ent.has("cullable"));
         if (display) {
           cat.blockOfCmd.putIfAbsent(ent.get("display").getAsInt(), id);
         }
+        int light = cat.lightOf(server);
         cat.byState.put(server, new Mapping(since, clientState, display ? ent.get("display").getAsInt() : 0, proxy,
             ent.has("yaw") ? ent.get("yaw").getAsFloat() : 0f, cullable,
             obj.has("sound") ? obj.get("sound").getAsString() : null, carrierSound(client), id,
             client.contains("_leaves") && !id.equals("mangrove_leaves"),
             ent.has("falling") ? cat.stateId(ent.get("falling").getAsString()) : -1,
-            lightCarrier(cat, obj, client, display), obj.has("light") && obj.get("light").getAsInt() > 0));
+            lightCarrier(cat, light, client, display), light == cat.lightOf(clientState) ? 0 : light,
+            ent.has("shift")));
         mapped++;
       }
     }
     cat.buildCanonical(root);
+    cat.index();
     logger.info("Block catalog: " + mapped + " backported block state(s)"
         + (missing > 0 ? ", " + missing + " unresolved (e.g. " + String.join(", ", unresolved) + ")" : ""));
     return cat;
   }
 
+  private void index() {
+    int size = 1 + Math.max(byState.keySet().stream().mapToInt(Integer::intValue).max().orElse(-1),
+        canonical.keySet().stream().mapToInt(Integer::intValue).max().orElse(-1));
+    mappings = new Mapping[size];
+    canon = new int[size];
+    Arrays.fill(canon, -1);
+    byState.forEach((id, map) -> mappings[id] = map);
+    canonical.forEach((id, target) -> canon[id] = target);
+  }
+
   private static final ProtocolVersion LIGHT_BLOCK = ProtocolVersion.v1_17;
 
-  private static int lightCarrier(BlockCatalog cat, JsonObject obj, String client, boolean display) {
-    int level = obj.has("light") ? obj.get("light").getAsInt() : 0;
+  private int lightOf(int state) {
+    return SpigotConversionUtil.toBukkitBlockData(WrappedBlockState.getByGlobalId(serverVer, state, false)).getLightEmission();
+  }
+
+  private static int lightCarrier(BlockCatalog cat, int level, String client, boolean display) {
     if (!display || !"air".equals(client) || level <= 0) {
       return -1;
     }
@@ -103,6 +131,11 @@ public final class BlockCatalog {
 
   public int carrierFor(Mapping map, ProtocolVersion client) {
     return map.lightState() >= 0 && client.newerThanOrEqualTo(LIGHT_BLOCK) ? map.lightState() : map.clientState();
+  }
+
+  /** Light the real block gives and the block this client gets does not. */
+  int missingLight(Mapping map, ProtocolVersion client) {
+    return map.lightState() >= 0 && client.newerThanOrEqualTo(LIGHT_BLOCK) ? 0 : map.light();
   }
 
   static String carrierSound(String client) {
@@ -121,7 +154,7 @@ public final class BlockCatalog {
     if (block.contains("carpet") || block.contains("wool")) {
       return "block.wool";
     }
-    if (block.contains("glass")) {
+    if (block.contains("glass") || block.equals("frosted_ice")) {
       return "block.glass";
     }
     for (String wood : new String[] {"oak", "spruce", "birch", "jungle", "acacia", "crimson", "warped", "bookshelf",
@@ -276,7 +309,7 @@ public final class BlockCatalog {
   }
 
   public Mapping mappingFor(int serverState, ProtocolVersion client) {
-    Mapping map = byState.get(serverState);
+    Mapping map = serverState >= 0 && serverState < mappings.length ? mappings[serverState] : null;
     if (map == null || client.newerThanOrEqualTo(map.since())) {
       return null;
     }
@@ -284,12 +317,19 @@ public final class BlockCatalog {
   }
 
   public int canonicalFor(int serverState) {
-    Integer val = canonical.get(serverState);
-    return val == null ? -1 : val;
+    return serverState >= 0 && serverState < canon.length ? canon[serverState] : -1;
   }
 
-  public boolean isRelevant(int serverState) {
-    return byState.containsKey(serverState) || canonical.containsKey(serverState);
+  /** By server state id: does this client get another state or a display. Ids past the end do not. */
+  boolean[] touchedFor(ProtocolVersion client) {
+    boolean[] table = touched.get(client);
+    return table != null ? table : touched.computeIfAbsent(client, ver -> {
+      boolean[] out = new boolean[mappings.length];
+      for (int id = 0; id < out.length; id++) {
+        out[id] = canon[id] >= 0 || mappingFor(id, ver) != null;
+      }
+      return out;
+    });
   }
 
   public static boolean clientNeedsCarriers(ProtocolVersion client) {

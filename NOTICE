@@ -13,7 +13,7 @@ Minecraft. They are the property of Mojang AB and Microsoft and are NOT covered 
 - resource-pack-src/block-pack.json and texture-history.json: data generated from Minecraft's
   models, blockstates and textures.
 - resource-pack-src/overlay: textures generated from Minecraft textures (armor trims, leather armor
-  layers, emission maps, locator bar glyphs) and the armor shaders, which are adapted from
+  layers, emission maps, locator bar glyphs) and the armor and text shaders, which are adapted from
   Minecraft's shaders.
 - Data generated from the above into the plugin jar (anim/, entity and animation catalogs, spear
   animation frames in custom-items.json).

@@ -67,7 +67,7 @@ public final class SoundPacketListener extends PacketListenerAbstract {
       return null;
     }
     String path = id.getKey();
-    if (path.startsWith("music.") || path.startsWith("music_disc.")) {
+    if (path.startsWith("music.")) {
       return null;
     }
     if (!RegistrySince.get().isTracked(RegistrySince.Kind.SOUND, path)

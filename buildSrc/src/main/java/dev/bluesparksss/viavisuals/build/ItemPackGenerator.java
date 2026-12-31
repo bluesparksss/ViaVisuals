@@ -12,6 +12,7 @@ import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -95,6 +96,9 @@ final class ItemPackGenerator {
       model = untintedLayerModel(id, model);
     }
     overrides.add(proxy, cmd, model, null, null, legacyOnly);
+    if (item.has("brush")) {
+      generateBrush(proxy, cmd, model, item.getAsJsonObject("brush"));
+    }
     if (item.has("retexture") && item.get("retexture").getAsBoolean()) {
       // the one deliberate vanilla shadow: 1.21.5's per-mob spawn egg sprite for the egg the client already has;
       // PackManager drops these files when items.new-spawn-egg-textures is false
@@ -330,6 +334,9 @@ final class ItemPackGenerator {
     return ref;
   }
 
+  /** Other players hold their spear as a shield: only an item that blocks raises the arm of an old client's player. */
+  static final String VIEWER_SPEAR_PROXY = "SHIELD";
+
   private void generateSpear(String id, String proxy, int cmd, JsonObject spear, JsonObject def, boolean legacyOnly)
       throws IOException {
     String icon = assets.backportModel("minecraft:item/" + id);
@@ -347,19 +354,89 @@ final class ItemPackGenerator {
     guiCase.add("model", ProxyOverrides.modelNode(icon));
     cases.add(guiCase);
     modernBase.add("cases", cases);
-    modernBase.add("fallback", ProxyOverrides.modelNode(inHand));
+    String rest = VanillaAssets.NS + ":item/spear_use/" + id + "_" + spear.get("restFrame").getAsInt();
+    modernBase.add("fallback", ProxyOverrides.modelNode(rest));
     overrides.add(proxy, cmd, icon, null, modernBase, legacyOnly);
-    overrides.add(proxy, spear.get("inHandCmd").getAsInt(), inHand, null, null, legacyOnly);
+    overrides.add(proxy, spear.get("inHandCmd").getAsInt(), rest, null, null, legacyOnly);
+    overrides.add(proxy, spear.get("mobCmd").getAsInt(), inHand, null, null, legacyOnly);
 
     int frameBase = spear.get("frameCmdBase").getAsInt();
     JsonArray frames = spear.getAsJsonArray("frames");
+    addCooldownPoses(id, proxy, spear);
+    overrides.add(proxy, spear.get("stillCmd").getAsInt(), rest, null, null, legacyOnly);
+    overrides.add(VIEWER_SPEAR_PROXY, spear.get("inHandCmd").getAsInt(), rest + "_seen", null, null, legacyOnly);
     for (int i = 0; i < frames.size(); i++) {
-      JsonObject frameModel = new JsonObject();
-      frameModel.addProperty("parent", inHand);
-      frameModel.add("display", frames.get(i).getAsJsonObject());
+      JsonObject own = frames.get(i).getAsJsonObject().deepCopy();
+      JsonObject seen = new JsonObject();
+      for (String hand : new String[] {"_righthand", "_lefthand"}) {
+        seen.add("thirdperson" + hand, own.remove("viewer" + hand));
+      }
       String ref = VanillaAssets.NS + ":item/spear_use/" + id + "_" + i;
-      assets.writeModel(ref, frameModel);
-      overrides.add(proxy, frameBase + i, ref, null, null, legacyOnly);
+      overrides.add(proxy, frameBase + i, spearFrame(ref, inHand, own), null, null, legacyOnly);
+      overrides.add(VIEWER_SPEAR_PROXY, frameBase + i, spearFrame(ref + "_seen", inHand, seen), null, null, legacyOnly);
+    }
+  }
+
+  /** The sweep of the brush follows the cooldown of its proxy, which runs down with the time left to brush. */
+  private void generateBrush(String proxy, int cmd, String model, JsonObject brush) throws IOException {
+    int ticks = brush.get("ticks").getAsInt();
+    JsonArray frames = brush.getAsJsonArray("frames");
+    for (int i = 0; i < frames.size(); i++) {
+      spearFrame(VanillaAssets.NS + ":item/brush_use/" + i, model, frames.get(i).getAsJsonObject().deepCopy());
+    }
+    for (int left = 1; left <= ticks; left++) {
+      JsonObject pred = new JsonObject();
+      pred.addProperty("cooldown", (left - 0.5f) / ticks);
+      overrides.add(proxy, cmd, VanillaAssets.NS + ":item/brush_use/" + left % frames.size(), pred, null, true);
+    }
+    JsonArray seen = brush.getAsJsonArray("seen");
+    for (int i = 0; i < seen.size(); i++) {
+      String ref = spearFrame(VanillaAssets.NS + ":item/brush_use/seen_" + i, model, seen.get(i).getAsJsonObject().deepCopy());
+      overrides.add(proxy, brush.get("seenCmd").getAsInt() + i, ref, null, null, true);
+    }
+  }
+
+  private String spearFrame(String ref, String inHand, JsonObject display) throws IOException {
+    JsonObject model = new JsonObject();
+    model.addProperty("parent", inHand);
+    model.add("display", display);
+    assets.writeModel(ref, model);
+    return ref;
+  }
+
+  /**
+   * Clients up to 1.21.3 pick the pose from the cooldown of the proxy item (1 at the start, 0 at the end), so the
+   * stack never changes. Charge and jab share that cooldown and are told apart by their fractions.
+   * The last matching override wins: the thresholds must ascend.
+   */
+  private void addCooldownPoses(String id, String proxy, JsonObject spear) throws IOException {
+    int cmd = spear.get("inHandCmd").getAsInt();
+    JsonArray poses = spear.getAsJsonArray("poses");
+    for (JsonElement el : poses) {
+      JsonArray pose = el.getAsJsonArray();
+      JsonObject pred = new JsonObject();
+      pred.addProperty("cooldown", pose.get(0).getAsFloat());
+      overrides.add(proxy, cmd, VanillaAssets.NS + ":item/spear_use/" + id + "_" + pose.get(1).getAsInt(), pred, null, true);
+    }
+    checkCooldownPoses(id, poses, spear.getAsJsonArray("timeline"), spear.get("chargeTicks").getAsInt());
+    for (Map.Entry<String, JsonElement> jab : spear.getAsJsonObject("jabTimelines").entrySet()) {
+      checkCooldownPoses(id, poses, jab.getValue().getAsJsonArray(), Integer.parseInt(jab.getKey()));
+    }
+  }
+
+  private static void checkCooldownPoses(String id, JsonArray poses, JsonArray timeline, int length) throws IOException {
+    for (int left = length - 1; left > 0; left--) {
+      float cooldown = (float) left / (float) length;
+      int shown = -1;
+      for (JsonElement el : poses) {
+        if (cooldown >= el.getAsJsonArray().get(0).getAsFloat()) {
+          shown = el.getAsJsonArray().get(1).getAsInt();
+        }
+      }
+      int wanted = timeline.get(Math.min(length - left, timeline.size() - 1)).getAsInt();
+      if (shown != wanted) {
+        throw new IOException(id + ": cooldown " + left + "/" + length + " shows pose " + shown + " instead of " + wanted);
+      }
     }
   }
 

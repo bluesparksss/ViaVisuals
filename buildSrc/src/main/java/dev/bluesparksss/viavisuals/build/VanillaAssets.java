@@ -151,8 +151,29 @@ final class VanillaAssets {
     if (!Files.exists(dst)) {
       BufferedImage img = ImageIO.read(staging.resolve("assets/" + NS + "/textures/" + path(base) + ".png").toFile());
       ImageIO.write(Images.multiply(img, rgb), "png", dst.toFile());
+      copyAnimation(stagingTexture(base), dst);
     }
     return NS + ":" + keyStr;
+  }
+
+  /** Copy of a texture made {@code factor} times lighter. */
+  String litTexture(String ref, double factor) throws IOException {
+    String base = backportTexture(ref);
+    String keyStr = path(base) + "_lit";
+    Path dst = staging.resolve("assets/" + NS + "/textures/" + keyStr + ".png");
+    if (!Files.exists(dst)) {
+      BufferedImage img = ImageIO.read(staging.resolve("assets/" + NS + "/textures/" + path(base) + ".png").toFile());
+      ImageIO.write(Images.lighten(img, factor), "png", dst.toFile());
+      copyAnimation(stagingTexture(base), dst);
+    }
+    return NS + ":" + keyStr;
+  }
+
+  static void copyAnimation(Path from, Path to) throws IOException {
+    Path meta = Path.of(from + ".mcmeta");
+    if (Files.exists(meta)) {
+      Files.copy(meta, Path.of(to + ".mcmeta"), StandardCopyOption.REPLACE_EXISTING);
+    }
   }
 
   /** GrassColor/FoliageColor.get: colormap pixel at ((1-t)*255, (1-d*t)*255). */
@@ -212,7 +233,13 @@ final class VanillaAssets {
     for (JsonElement el : elements) {
       JsonObject elem = el.getAsJsonObject();
       elem.remove("light_emission");
-      elem.remove("shade_direction_override");
+      if (elem.has("shade_direction_override")) {
+        if ("up".equals(elem.get("shade_direction_override").getAsString())) {
+          elem.addProperty("shade", false);
+        } else {
+          elem.remove("shade_direction_override");
+        }
+      }
       elem.remove("__comment");
       elem.remove("name");
       JsonObject faces = elem.getAsJsonObject("faces");

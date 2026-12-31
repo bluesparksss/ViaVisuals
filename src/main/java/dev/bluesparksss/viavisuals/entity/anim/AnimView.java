@@ -1,11 +1,13 @@
 package dev.bluesparksss.viavisuals.entity.anim;
 
+import com.github.retrooper.packetevents.protocol.item.ItemStack;
 import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.util.Quaternion4f;
 import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.util.Vector3f;
 import com.github.retrooper.packetevents.wrapper.PacketWrapper;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBundle;
+import dev.bluesparksss.viavisuals.display.PacketQueue;
 import dev.bluesparksss.viavisuals.display.ProxyEntities;
 
 import java.util.ArrayList;
@@ -24,9 +26,12 @@ public final class AnimView extends AnimViewBase {
   private final boolean[] sentShown;
   private final boolean bundles;
   private final boolean standRoot;
+  private ItemStack[] hands;
 
-  public AnimView(List<AnimCatalog.Bone> bones, Map<String, PartLimbs> parts, boolean bundles, boolean standRoot) {
-    super(bones, parts);
+  public AnimView(List<AnimCatalog.Bone> bones, Map<String, PartLimbs> parts, boolean bundles, boolean standRoot,
+                  ItemStack[] hands, boolean fixedLeft) {
+    super(bones, parts, hands != null, fixedLeft, null, -1);
+    this.hands = hands;
     this.rootId = ProxyEntities.nextId();
     this.standRoot = standRoot;
     this.sentT = new float[limbs.length * 3];
@@ -67,14 +72,43 @@ public final class AnimView extends AnimViewBase {
       remember(mob, i);
       Vector3f scale = mob.shown[s] ? new Vector3f(mob.scale[s * 3], mob.scale[s * 3 + 1], mob.scale[s * 3 + 2])
           : new Vector3f(0, 0, 0);
-      out.addAll(ProxyEntities.spawnLimb(limb.id(), pos, limbItem(limb, hurt),
+      out.addAll(ProxyEntities.spawnLimb(limb.id(), pos, limb.bone() == null ? hands[hand(i)] : limbItem(limb, hurt),
           new Vector3f(mob.translation[s * 3], mob.translation[s * 3 + 1], mob.translation[s * 3 + 2]),
           new Quaternion4f(mob.rotation[s * 4], mob.rotation[s * 4 + 1], mob.rotation[s * 4 + 2], mob.rotation[s * 4 + 3]),
-          scale));
+          scale, limb.bone() == null ? ProxyEntities.handContext(hand(i) == 0) : ProxyEntities.CONTEXT_FIXED));
       ids[i] = limb.id();
     }
     out.add(ProxyEntities.passengers(rootId, ids));
     return out;
+  }
+
+  @Override
+  public PacketWrapper<?> riders(int extra) {
+    int[] ids = new int[limbs.length + (extra == 0 ? 0 : 1)];
+    for (int i = 0; i < limbs.length; i++) {
+      ids[i] = limbs[i].id();
+    }
+    if (extra != 0) {
+      ids[limbs.length] = extra;
+    }
+    return ProxyEntities.passengers(rootId, ids);
+  }
+
+  private int hand(int limb) {
+    return limb - (limbs.length - 2);
+  }
+
+  @Override
+  public void setHands(User user, ItemStack[] items) {
+    if (hands == null) {
+      return;
+    }
+    hands = items;
+    List<PacketWrapper<?>> out = new ArrayList<>(2);
+    for (int i = limbs.length - 2; i < limbs.length; i++) {
+      out.add(ProxyEntities.setItem(limbs[i].id(), ProxyEntities.ITEM_DISPLAY, items[hand(i)]));
+    }
+    sendBundle(user, out);
   }
 
   private void remember(AnimatedMob mob, int i) {
@@ -86,7 +120,7 @@ public final class AnimView extends AnimViewBase {
   }
 
   @Override
-  public void update(User user, AnimatedMob mob, int interpTicks, Vector3d basePos) {
+  public void update(User user, AnimatedMob mob, int interpTicks, Vector3d basePos, int steps, PacketQueue queue) {
     List<PacketWrapper<?>> out = null;
     for (int i = 0; i < limbs.length; i++) {
       int s = limbs[i].src();
@@ -129,7 +163,7 @@ public final class AnimView extends AnimViewBase {
       sentShown[i] = shown;
     }
     if (out != null) {
-      sendBundle(user, out);
+      bundled(out).forEach(pkt -> queue.add(user, pkt));
     }
   }
 
@@ -141,6 +175,9 @@ public final class AnimView extends AnimViewBase {
     this.hurt = hurt;
     List<PacketWrapper<?>> out = new ArrayList<>(limbs.length);
     for (Limb limb : limbs) {
+      if (limb.bone() == null) {
+        continue;
+      }
       out.add(ProxyEntities.setItem(limb.id(), com.viaversion.viaversion.api.protocol.version.ProtocolVersion.v1_21_4,
           limbItem(limb, hurt)));
     }
@@ -148,15 +185,17 @@ public final class AnimView extends AnimViewBase {
   }
 
   private void sendBundle(User user, List<PacketWrapper<?>> packets) {
+    ProxyEntities.send(user, bundled(packets));
+  }
+
+  private List<PacketWrapper<?>> bundled(List<PacketWrapper<?>> packets) {
     LIMB_PACKETS.addAndGet(packets.size());
     BUNDLES.incrementAndGet();
     if (bundles && packets.size() > 1) {
-      ProxyEntities.sendOne(user, new WrapperPlayServerBundle());
-      ProxyEntities.send(user, packets);
-      ProxyEntities.sendOne(user, new WrapperPlayServerBundle());
-    } else {
-      ProxyEntities.send(user, packets);
+      packets.add(0, new WrapperPlayServerBundle());
+      packets.add(new WrapperPlayServerBundle());
     }
+    return packets;
   }
 
   private static boolean differs(float[] a, int ai, float[] b, int bi, int n, float eps) {

@@ -56,6 +56,16 @@ public final class ItemPacketListener extends PacketListenerAbstract {
 
     ItemTranslator.Context contextFor(Player viewer, int windowSlot);
 
+    /** The stack to show in this slot: an old client lowers the held item for every change, also for its wear. */
+    default ItemStack withKnownWear(Player viewer, int windowSlot, ItemStack stack) {
+      return stack;
+    }
+
+    /** True when the cooldown of this item must wait: clients up to 1.21.3 read the pose of a held spear from it. */
+    default boolean holdCooldown(Player viewer, org.bukkit.Material item, int ticks) {
+      return false;
+    }
+
     default ItemTranslator.Context heldBy(int entityId) {
       return ItemTranslator.Context.HELD;
     }
@@ -78,6 +88,18 @@ public final class ItemPacketListener extends PacketListenerAbstract {
 
   public void setHandContext(HandContext hands) {
     this.hands = hands;
+  }
+
+  private boolean knownWear(Player player, List<ItemStack> items) {
+    boolean changed = false;
+    for (int i = 0; i < items.size(); i++) {
+      ItemStack out = hands.withKnownWear(player, i, items.get(i));
+      if (out != items.get(i)) {
+        items.set(i, out);
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   @Override
@@ -103,8 +125,9 @@ public final class ItemPacketListener extends PacketListenerAbstract {
       var type = event.getPacketType();
       if (type == PacketType.Play.Server.SET_SLOT) {
         WrapperPlayServerSetSlot pkt = new WrapperPlayServerSetSlot(event);
-        ItemTranslator.Context ctx = pkt.getWindowId() == 0 ? hands.contextFor(player, pkt.getSlot()) : ItemTranslator.Context.INVENTORY;
-        ItemStack out = convert(pkt.getItem(), client, ctx);
+        boolean own = pkt.getWindowId() == 0;
+        ItemTranslator.Context ctx = own ? hands.contextFor(player, pkt.getSlot()) : ItemTranslator.Context.INVENTORY;
+        ItemStack out = convert(own ? hands.withKnownWear(player, pkt.getSlot(), pkt.getItem()) : pkt.getItem(), client, ctx);
         if (out != pkt.getItem()) {
           pkt.setItem(out);
           event.markForReEncode(true);
@@ -112,7 +135,8 @@ public final class ItemPacketListener extends PacketListenerAbstract {
       } else if (type == PacketType.Play.Server.WINDOW_ITEMS) {
         WrapperPlayServerWindowItems pkt = new WrapperPlayServerWindowItems(event);
         boolean playerInv = pkt.getWindowId() == 0;
-        boolean dirty = rewriteList(pkt.getItems(), client, slot -> slot, playerInv, player);
+        boolean dirty = playerInv && knownWear(player, pkt.getItems());
+        dirty |= rewriteList(pkt.getItems(), client, slot -> slot, playerInv, player);
         Optional<ItemStack> carried = pkt.getCarriedItem();
         if (carried.isPresent()) {
           ItemStack out = convert(carried.get(), client, ItemTranslator.Context.INVENTORY);
@@ -133,7 +157,8 @@ public final class ItemPacketListener extends PacketListenerAbstract {
         }
       } else if (type == PacketType.Play.Server.SET_PLAYER_INVENTORY) {
         WrapperPlayServerSetPlayerInventory pkt = new WrapperPlayServerSetPlayerInventory(event);
-        ItemStack out = convert(pkt.getStack(), client, hands.contextFor(player, toWindowSlot(pkt.getSlot())));
+        int windowSlot = toWindowSlot(pkt.getSlot());
+        ItemStack out = convert(hands.withKnownWear(player, windowSlot, pkt.getStack()), client, hands.contextFor(player, windowSlot));
         if (out != pkt.getStack()) {
           pkt.setStack(out);
           event.markForReEncode(true);
@@ -340,7 +365,11 @@ public final class ItemPacketListener extends PacketListenerAbstract {
       if (base == trim.getBase() && material == trim.getMaterial() && pattern == trim.getPattern()) {
         return slot;
       }
-      return client.olderThan(ProtocolVersion.v1_21_2) ? base : new SmithingTrimSlotDisplay(base, material, pattern);
+      if (client.olderThan(ProtocolVersion.v1_21_2)) {
+        return base;
+      }
+      return trim.getTrimPattern() != null ? new SmithingTrimSlotDisplay(base, material, trim.getTrimPattern())
+          : new SmithingTrimSlotDisplay(base, material, pattern);
     }
     if (slot instanceof DyedSlotDisplay dyed) {
       SlotDisplay<?> src = fixSlot(dyed.getSource(), client);
@@ -441,6 +470,10 @@ public final class ItemPacketListener extends PacketListenerAbstract {
     }
   }
 
+  private static boolean isBrush(org.bukkit.inventory.ItemStack stk) {
+    return stk != null && stk.getType().getKey().getKey().equals("brush");
+  }
+
   private void mirrorCooldown(PacketSendEvent event, ProtocolVersion client) {
     WrapperPlayServerSetCooldown pkt = new WrapperPlayServerSetCooldown(event);
     var group = pkt.getCooldownGroup();
@@ -451,6 +484,10 @@ public final class ItemPacketListener extends PacketListenerAbstract {
     if (mat == null) {
       return;
     }
+    if (event.getPlayer() instanceof Player player && hands.holdCooldown(player, mat, pkt.getCooldownTicks())) {
+      event.setCancelled(true);
+      return;
+    }
     var ent = xlat.proxyEntry(new org.bukkit.inventory.ItemStack(mat), client);
     if (ent.isEmpty() || ent.get().proxy() == org.bukkit.Material.PAPER) {
       return;
@@ -458,6 +495,11 @@ public final class ItemPacketListener extends PacketListenerAbstract {
     var proxyType = com.github.retrooper.packetevents.protocol.item.type.ItemTypes.getByName(
         "minecraft:" + ent.get().proxy().getKey().getKey());
     if (proxyType == null) {
+      return;
+    }
+    // the brush shares this item and shows its sweep by the cooldown
+    if (ent.get().proxy() == org.bukkit.Material.WARPED_FUNGUS_ON_A_STICK && event.getPlayer() instanceof Player player
+        && (isBrush(player.getInventory().getItemInMainHand()) || isBrush(player.getInventory().getItemInOffHand()))) {
       return;
     }
     int ticks = pkt.getCooldownTicks();
@@ -480,7 +522,7 @@ public final class ItemPacketListener extends PacketListenerAbstract {
   }
 
   private ItemStack convert(ItemStack stack, ProtocolVersion client, ItemTranslator.Context ctx) {
-    if (stack == null || stack.isEmpty()) {
+    if (stack == null || stack.isEmpty() || !xlat.mayNeedTranslation(stack.getType(), client)) {
       return stack;
     }
     org.bukkit.inventory.ItemStack bukkit = SpigotConversionUtil.toBukkitItemStack(stack);

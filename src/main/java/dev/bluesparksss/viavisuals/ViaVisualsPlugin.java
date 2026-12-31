@@ -39,6 +39,9 @@ import java.util.logging.Level;
 
 public final class ViaVisualsPlugin extends JavaPlugin implements Listener {
 
+    private static final int PROTOCOL_26_4 = 778;
+    private static final int PROTOCOL_26_4_1 = 779;
+
     private PackManager packMgr;
     private MechanicsManager mechMgr;
     private BlockDisplays blockDisplays;
@@ -51,19 +54,22 @@ public final class ViaVisualsPlugin extends JavaPlugin implements Listener {
     private dev.bluesparksss.viavisuals.item.ArmorTrims armorTrims;
     private dev.bluesparksss.viavisuals.block.LightResync lightResync;
     private dev.bluesparksss.viavisuals.hud.LocatorBar locatorBar;
+    private dev.bluesparksss.viavisuals.hud.PackLogo packLogo;
     private dev.bluesparksss.viavisuals.entity.MobUse mobUse;
     private ConnectionDetailsListener detailsListener;
     private final List<PacketListenerCommon> packetListeners = new ArrayList<>();
 
     @Override
     public void onEnable() {
-        if (Bukkit.getPluginManager().getPlugin("packetevents") == null || PacketEvents.getAPI() == null) {
+        var packetEvents = Bukkit.getPluginManager().getPlugin("packetevents");
+        if (packetEvents == null || !packetEvents.isEnabled() || PacketEvents.getAPI() == null) {
             getLogger().severe("packetevents is required but was not found or not initialized. Disabling ViaVisuals.");
             Bukkit.getPluginManager().disablePlugin(this);
             return;
         }
-        if (Bukkit.getPluginManager().getPlugin("ViaVersion") == null) {
-            getLogger().severe("ViaVersion is required but was not found. Disabling ViaVisuals.");
+        var viaVersion = Bukkit.getPluginManager().getPlugin("ViaVersion");
+        if (viaVersion == null || !viaVersion.isEnabled()) {
+            getLogger().severe("ViaVersion is required but was not found or is not enabled. Disabling ViaVisuals.");
             Bukkit.getPluginManager().disablePlugin(this);
             return;
         }
@@ -124,7 +130,7 @@ public final class ViaVisualsPlugin extends JavaPlugin implements Listener {
             getLogger().log(Level.WARNING, "Armor trims disabled: could not load armor-trims.json", ex);
         }
         ItemPacketListener itemPackets = new ItemPacketListener(this, xlat);
-        mechMgr = new MechanicsManager(this, xlat);
+        mechMgr = new MechanicsManager(this, xlat, packMgr::isPackLoaded);
         itemPackets.setHandContext(mechMgr.spears());
         mechMgr.reload(getConfig());
         getServer().getPluginManager().registerEvents(mechMgr.spears(), this);
@@ -143,6 +149,7 @@ public final class ViaVisualsPlugin extends JavaPlugin implements Listener {
         getServer().getPluginManager().registerEvents(new dev.bluesparksss.viavisuals.block.MiningDebug(this), this);
         EntityProxies proxies = new EntityProxies(this, entities, animCatalog);
         entityProxies = proxies;
+        proxies.setItems(xlat);
         getServer().getPluginManager().registerEvents(proxies, this);
 
         register(itemPackets);
@@ -153,7 +160,7 @@ public final class ViaVisualsPlugin extends JavaPlugin implements Listener {
         getServer().getPluginManager().registerEvents(heightWindow, this);
         register(new HeightShiftListener(this, true));
         register(new HeightShiftListener(this, false));
-        carrierResync = new CarrierResync(this, blocks);
+        carrierResync = new CarrierResync(this, blocks, lightResync);
         BlockEffects blockEffects = new BlockEffects(this, blocks, xlat);
         blockMining.setEffects(blockEffects);
         getServer().getPluginManager().registerEvents(blockEffects, this);
@@ -165,24 +172,47 @@ public final class ViaVisualsPlugin extends JavaPlugin implements Listener {
         getServer().getPluginManager().registerEvents(carrierUse, this);
         register(carrierUse);
         register(proxies);
+        proxies.helpers().forEach(this::register);
+        if (RegistrySince.get().existsOnServer(RegistrySince.Kind.ENTITY, "happy_ghast")) {
+            getServer().getPluginManager().registerEvents(new dev.bluesparksss.viavisuals.entity.GhastDismount(proxies), this);
+        }
         mobUse = new dev.bluesparksss.viavisuals.entity.MobUse(this, proxies.boxes());
         mobUse.configure(getConfig());
         getServer().getPluginManager().registerEvents(mobUse, this);
         register(mobUse);
-        register(mechMgr.spears());
+        dev.bluesparksss.viavisuals.entity.SecondHand secondHand = new dev.bluesparksss.viavisuals.entity.SecondHand(this, proxies, mobUse);
+        getServer().getPluginManager().registerEvents(secondHand, this);
+        register(secondHand);
+        mechMgr.spears().listeners().forEach(this::register);
         register(mechMgr.useHold());
+        new dev.bluesparksss.viavisuals.mechanics.BrushPoses(this, xlat, items);
         packetListeners.add(PacketEvents.getAPI().getEventManager().registerListener(
             mechMgr.windChargeLegacyPacketListener(), com.github.retrooper.packetevents.event.PacketListenerPriority.NORMAL));
         register(new SoundPacketListener(packMgr::isPackLoaded));
+        dev.bluesparksss.viavisuals.sound.JukeboxMusic discs = new dev.bluesparksss.viavisuals.sound.JukeboxMusic(packMgr::isPackLoaded);
+        register(discs);
+        getServer().getPluginManager().registerEvents(discs, this);
+        register(new dev.bluesparksss.viavisuals.item.ThrownItems(xlat));
+        register(new dev.bluesparksss.viavisuals.item.ChatPotions());
         register(new CommandTreeRewriter());
+        register(new dev.bluesparksss.viavisuals.version.LoginKeepAlive());
 
         try (InputStream in = resource("locator-font.json")) {
             locatorBar = new dev.bluesparksss.viavisuals.hud.LocatorBar(this, dev.bluesparksss.viavisuals.hud.LocatorFont.load(in));
             locatorBar.configure(getConfig());
             getServer().getPluginManager().registerEvents(locatorBar, this);
             register(locatorBar);
+            proxies.onDashBar(locatorBar::jumpCharging);
         } catch (IOException | RuntimeException ex) {
             getLogger().log(Level.WARNING, "Locator bar disabled: could not load locator-font.json", ex);
+        }
+        try (InputStream in = resource("logo.json")) {
+            packLogo = new dev.bluesparksss.viavisuals.hud.PackLogo(this, in);
+            packLogo.configure(getConfig());
+            getServer().getPluginManager().registerEvents(packLogo, this);
+            register(packLogo);
+        } catch (IOException | RuntimeException ex) {
+            getLogger().log(Level.WARNING, "Logo animation disabled: could not load logo.json", ex);
         }
         clientResync = new ClientResync(this);
         clientResync.configure(getConfig());
@@ -203,17 +233,24 @@ public final class ViaVisualsPlugin extends JavaPlugin implements Listener {
     private boolean serverVersionsAgree() {
         var via = RegistrySince.serverVersion();
         var pe = PacketEvents.getAPI().getServerManager().getVersion();
-        if (pe == null || pe.getProtocolVersion() < via.getVersion()) {
+        if (pe == null || pe.getProtocolVersion() < requiredPacketEvents(via.getVersion())) {
             getLogger().severe("The installed packetevents (" + (pe == null ? "unknown" : pe.getReleaseName())
-                + ") is older than this server (" + via.getName() + "). Update packetevents (2.14.0+ for 26.3). Disabling ViaVisuals.");
+                + ") is older than this server (" + via.getName() + "). Update packetevents (2.14.0+ for 26.3, 2.15.1+ for 26.4). Disabling ViaVisuals.");
             return false;
         }
         return true;
     }
 
+    private static int requiredPacketEvents(int server) {
+        return server == PROTOCOL_26_4_1 ? PROTOCOL_26_4 : server;
+    }
+
     private void register(PacketListenerCommon listener) {
-        PacketEvents.getAPI().getEventManager().registerListener(listener);
-        packetListeners.add(listener);
+        PacketListenerCommon used = listener instanceof com.github.retrooper.packetevents.event.PacketListenerAbstract own
+            && !(listener instanceof dev.bluesparksss.viavisuals.world.HeightShiftListener)
+            ? new dev.bluesparksss.viavisuals.display.OwnPacketGuard(own) : listener;
+        PacketEvents.getAPI().getEventManager().registerListener(used);
+        packetListeners.add(used);
     }
 
     private void addMissingAnimationConfig() {
@@ -322,6 +359,9 @@ public final class ViaVisualsPlugin extends JavaPlugin implements Listener {
         if (locatorBar != null) {
             locatorBar.configure(getConfig());
         }
+        if (packLogo != null) {
+            packLogo.configure(getConfig());
+        }
         if (armorTrims != null) {
             armorTrims.configure(getConfig());
         }
@@ -360,6 +400,26 @@ public final class ViaVisualsPlugin extends JavaPlugin implements Listener {
 
     @Override
     public void onDisable() {
+        if (mechMgr != null) {
+            mechMgr.spears().shutdown();
+        }
+        if (entityProxies != null) {
+            entityProxies.removeFloors();
+        }
+        if (blockMining != null) {
+            blockMining.shutdown();
+        }
+        if (blockDisplays != null) {
+            for (var player : getServer().getOnlinePlayers()) {
+                var user = PacketEvents.getAPI().getPlayerManager().getUser(player);
+                if (user != null) {
+                    blockDisplays.destroyAll(user);
+                }
+            }
+        }
+        if (packLogo != null) {
+            packLogo.shutdown();
+        }
         if (detailsListener != null) {
             detailsListener.unregister();
         }

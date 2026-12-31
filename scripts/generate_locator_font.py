@@ -2,7 +2,7 @@
 """
 Locator bar font for clients that have no locator bar (below 1.21.6).
 
-Writes, from the 26.3 client assets:
+Writes, from the 26.4.1 client assets:
   resource-pack-src/overlay/assets/viavisuals/font/locator.json          the font (bitmap + space providers)
   resource-pack-src/overlay/assets/viavisuals/textures/font/locator/*.png  the glyph sprites
   src/main/resources/locator-font.json                                    glyph table, spacer chars, waypoint styles
@@ -21,7 +21,7 @@ from PIL import Image
 import vanilla_cache
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-ASSETS = vanilla_cache.assets("26.3")
+ASSETS = vanilla_cache.assets("26.4.1")
 SPRITES = ASSETS / "textures" / "gui" / "sprites" / "hud"
 OVERLAY = PLUGIN_ROOT / "resource-pack-src" / "overlay" / "assets" / "viavisuals"
 OUT_JSON = PLUGIN_ROOT / "src" / "main" / "resources" / "locator-font.json"
@@ -34,7 +34,7 @@ SPACER_BASE = 0xE100
 DIGIT_BASE = 0xE030
 DIGIT_UP_BASE = 0xE040  # one pixel higher
 DIGIT_DOWN_BASE = 0xE050  # one pixel lower
-POWERS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512]
+POWERS = [1, 2, 4, 8, 16, 32, 64, 128]
 
 
 def ascent_for(top_from_bottom):
@@ -79,7 +79,8 @@ DIGIT_OUTLINE_BASE = 0xE060  # black copies left/right of the level number
 # Draw order. Clients below 1.19 stitch every glyph of a font onto shared pages and sort the quads of a page far to
 # near (distance from the screen's top-left corner), ignoring the string order. A glyph that must be drawn first
 # gets a transparent tail below its sprite: the quad is taller, its centre lower, so it counts as farther.
-BAR_TAIL = 600
+# No glyph may be larger than 256 pixels: it does not fit a font page and every client draws an empty box instead.
+BAR_TAIL = 250
 OUTLINE_TAIL = 200
 
 

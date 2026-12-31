@@ -4,9 +4,14 @@ import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-final class Refl {
+public final class Refl {
 
-  private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
+  private static final ClassValue<Map<String, Method>> METHODS = new ClassValue<>() {
+    @Override
+    protected Map<String, Method> computeValue(Class<?> type) {
+      return new ConcurrentHashMap<>();
+    }
+  };
   private static final Method NONE;
 
   static {
@@ -20,11 +25,11 @@ final class Refl {
   private Refl() {
   }
 
-  static Object call(Object target, String name) {
+  public static Object call(Object target, String name) {
     if (target == null) {
       return null;
     }
-    Method m = METHODS.computeIfAbsent(target.getClass().getName() + "#" + name, key -> {
+    Method m = METHODS.get(target.getClass()).computeIfAbsent(name, key -> {
       try {
         Method found = target.getClass().getMethod(name);
         found.setAccessible(true);

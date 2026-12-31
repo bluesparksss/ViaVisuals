@@ -31,6 +31,20 @@ final class ResourcePackAssembler {
   /** Clients 1.21.2 - 1.21.5 still read the armor shader json; the base pack's version is for 1.17 - 1.21.1 only. */
   private static final String ARMOR_SHADER_RESTORE = "armor_shader_restore";
   private static final int MODERN_ITEM_FORMAT = 46;
+  /** From 26.3 a client knows every boat, so the boat that the base pack hides gets its texture back. */
+  private static final String OWN_BOATS = "own_boats";
+  private static final int OWN_BOATS_FORMAT = 97;
+
+  private record TextShader(String dir, int minFormat, int maxFormat) {
+  }
+
+  /**
+   * The text shader that moves the join logo to the corner, per shader generation; the base pack's one is for 1.17 - 1.21.5.
+   * A broken text shader hides all text, so formats that were not checked in the game stay without one.
+   */
+  private static final List<TextShader> TEXT_SHADERS = List.of(new TextShader("text_1_21_6", 56, 64),
+      new TextShader("text_1_21_9", 65, 83), new TextShader("text_26", 84, 87), new TextShader("text_26_2", 88, 96),
+      new TextShader("text_26_3", 97, 97));
   /** 1.21.11 (format 75) parses Euler x/y/z element rotations at any angle. */
   private static final int EXACT_ROTATION_FORMAT = 75;
   static final String EXACT_ROTATION_OVERLAY = "exact_rotations";
@@ -77,7 +91,7 @@ final class ResourcePackAssembler {
 
     new ItemPackGenerator(assets, in.vanillaGeometryDir(), legacy, overrides, logger).generate(in.customItemsFile());
 
-    EntityPackGenerator entities = new EntityPackGenerator(assets, in.vanillaPosedDir(), in.textureHistoryFile(),
+    EntityPackGenerator entities = new EntityPackGenerator(assets, in.vanillaGeometryDir(), in.vanillaPosedDir(), in.textureHistoryFile(),
         in.registrySinceFile(), logger);
     AnimatedPackGenerator animated = new AnimatedPackGenerator(entities, assets, in.vanillaRigsDir(),
         in.vanillaAnimationsDir(), logger);
@@ -121,6 +135,9 @@ final class ResourcePackAssembler {
     PackLint lint = new PackLint(in.stagingDir(), oldest);
     lint.expectCatalogs(PackLint.read(in.customItemsFile()), catalog,
         PackLint.read(in.customItemsFile().resolveSibling("block-catalog.json")));
+    if (animated.available()) {
+      lint.expectParts(PackLint.read(in.animOutDir().resolve("anim-catalog.json")));
+    }
     lint.run();
     for (String warn : lint.warnings()) {
       logger.accept("lint warning: duplicate entity model " + warn);
@@ -181,6 +198,8 @@ final class ResourcePackAssembler {
     if (Files.isDirectory(stagingDir.resolve(ARMOR_SHADER_RESTORE))) {
       entries.add(overlayEntry(ARMOR_SHADER_RESTORE, 42, 54));
     }
+    entries.add(overlayEntry(OWN_BOATS, OWN_BOATS_FORMAT));
+    TEXT_SHADERS.forEach(shader -> entries.add(overlayEntry(shader.dir(), shader.minFormat(), shader.maxFormat())));
     JsonObject overlays = new JsonObject();
     overlays.add("entries", entries);
 
@@ -195,6 +214,12 @@ final class ResourcePackAssembler {
     Path shader = staging.resolve(ARMOR_SHADER_RESTORE + "/assets/minecraft/shaders/core/rendertype_armor_cutout_no_cull.json");
     Files.createDirectories(shader.getParent());
     Files.copy(modernClient.resolve(VanillaCache.ARMOR_SHADER_JSON), shader, StandardCopyOption.REPLACE_EXISTING);
+    for (String kind : List.of("boat", "chest_boat")) {
+      String boat = "assets/minecraft/textures/entity/" + kind + "/" + BoatPackGenerator.HIDDEN_WOOD + ".png";
+      Path own = staging.resolve(OWN_BOATS).resolve(boat);
+      Files.createDirectories(own.getParent());
+      Files.copy(main.resolve(boat), own, StandardCopyOption.REPLACE_EXISTING);
+    }
     Path blocks = staging.resolve("assets/" + VanillaAssets.NS + "/textures/block");
     if (!Files.isDirectory(blocks)) {
       return;

@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import javax.imageio.ImageIO;
 import java.io.IOException;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
@@ -74,16 +75,28 @@ final class PackLint {
       String proxy = it.get("proxy").getAsString();
       String since = it.get("since").getAsString();
       expectCmd(proxy, it.get("cmd").getAsInt(), since);
+      if (it.has("brush")) {
+        JsonObject brush = it.getAsJsonObject("brush");
+        for (int i = 0; i < brush.getAsJsonArray("seen").size(); i++) {
+          expectCmd(proxy, brush.get("seenCmd").getAsInt() + i, since);
+        }
+      }
       if (it.has("spear")) {
         JsonObject spear = it.getAsJsonObject("spear");
         expectCmd(proxy, spear.get("inHandCmd").getAsInt(), since);
+        expectCmd(proxy, spear.get("mobCmd").getAsInt(), since);
+        expectCmd(ItemPackGenerator.VIEWER_SPEAR_PROXY, spear.get("inHandCmd").getAsInt(), since);
         int frames = spear.getAsJsonArray("frames").size();
         for (int i = 0; i < frames; i++) {
           expectCmd(proxy, spear.get("frameCmdBase").getAsInt() + i, since);
+          expectCmd(ItemPackGenerator.VIEWER_SPEAR_PROXY, spear.get("frameCmdBase").getAsInt() + i, since);
         }
       }
     }
     int hurt = entities.get("hurtOffset").getAsInt();
+    for (int i = 1; i <= EntityPackGenerator.FLAME_LAYERS; i++) {
+      expectCmd(EntityPackGenerator.BASE_PROXY, EntityPackGenerator.FLAME_CMD + i, "1.17");
+    }
     for (Map.Entry<String, JsonElement> ent : entities.getAsJsonObject("entities").entrySet()) {
       JsonObject def = ent.getValue().getAsJsonObject();
       for (Map.Entry<String, JsonElement> app : def.getAsJsonObject("appearances").entrySet()) {
@@ -100,12 +113,42 @@ final class PackLint {
         expectCmd(EntityPackGenerator.TINT_PROXY, cmd + hurt, p.get("since").getAsString());
       }
     }
+    JsonObject boats = entities.getAsJsonObject("boats");
+    var boatItems = boats.getAsJsonArray("proxies");
+    for (JsonElement look : boats.getAsJsonObject("looks").asMap().values()) {
+      expectBoat(boatItems, look.getAsJsonObject().getAsJsonArray("models"));
+    }
+    for (JsonElement sides : boats.getAsJsonObject("paddles").asMap().values()) {
+      for (JsonElement side : sides.getAsJsonArray()) {
+        side.getAsJsonObject().getAsJsonArray("models").forEach(seat -> expectBoat(boatItems, seat.getAsJsonArray()));
+      }
+    }
     for (Map.Entry<String, JsonElement> blk : blocks.getAsJsonObject("blocks").entrySet()) {
       String since = blk.getValue().getAsJsonObject().get("since").getAsString();
       for (Map.Entry<String, JsonElement> st : blk.getValue().getAsJsonObject().getAsJsonObject("states").entrySet()) {
         JsonObject map = st.getValue().getAsJsonObject();
         if (map.has("display")) {
           expectCmd(map.get("proxy").getAsString(), map.get("display").getAsInt(), since);
+        }
+      }
+    }
+  }
+
+  private void expectBoat(com.google.gson.JsonArray items, com.google.gson.JsonArray models) {
+    for (JsonElement model : models) {
+      expectCmd(items.get(model.getAsJsonArray().get(0).getAsInt()).getAsString(), model.getAsJsonArray().get(1).getAsInt(), "26.3");
+    }
+  }
+
+  /** The parts of the animated mobs: {@code [proxy, cmd, hurtProxy, hurtCmd, ...]} per part. */
+  void expectParts(JsonObject anim) {
+    var proxies = anim.getAsJsonArray("proxies");
+    for (JsonElement mob : anim.getAsJsonObject("entities").asMap().values()) {
+      for (JsonElement look : mob.getAsJsonObject().asMap().values()) {
+        for (JsonElement part : look.getAsJsonObject().getAsJsonObject("bones").asMap().values()) {
+          var bone = part.getAsJsonArray();
+          expectCmd(proxies.get(bone.get(0).getAsInt()).getAsString(), bone.get(1).getAsInt(), "1.17");
+          expectCmd(proxies.get(bone.get(2).getAsInt()).getAsString(), bone.get(3).getAsInt(), "1.17");
         }
       }
     }
@@ -156,6 +199,28 @@ final class PackLint {
    * Different appearance keys of one entity pointing at the same model file usually mean a dimension
    * (variant, colour, collar...) never reached the model, e.g. every baby cat rendering as tabby.
    */
+  /** A font page is 256x256: every client draws an empty box for a glyph that does not fit. */
+  private void lintFonts() throws IOException {
+    try (Stream<Path> files = Files.walk(staging)) {
+      for (Path file : files.filter(f -> f.toString().replace('\\', '/').matches(".*/assets/viavisuals/font/[^/]+[.]json")).toList()) {
+        for (JsonElement el : JsonParser.parseString(Files.readString(file)).getAsJsonObject().getAsJsonArray("providers")) {
+          JsonObject provider = el.getAsJsonObject();
+          if (!provider.get("type").getAsString().equals("bitmap")) {
+            continue;
+          }
+          String[] ref = provider.get("file").getAsString().split(":");
+          var image = ImageIO.read(staging.resolve("assets/" + ref[0] + "/textures/" + ref[1]).toFile());
+          var rows = provider.getAsJsonArray("chars");
+          int width = image.getWidth() / rows.get(0).getAsString().length();
+          int height = image.getHeight() / rows.size();
+          if (width > 255 || height > 255) {
+            problems.add("glyph of " + width + "x" + height + " does not fit a font page: " + provider.get("file").getAsString());
+          }
+        }
+      }
+    }
+  }
+
   private void lintDuplicateModels() throws IOException {
     Path model = staging.resolve("assets/minecraft/models/item/" + EntityPackGenerator.BASE_PROXY.toLowerCase(Locale.ROOT) + ".json");
     if (!Files.exists(model) || appearanceByCmd.isEmpty()) {
@@ -221,6 +286,7 @@ final class PackLint {
 
   void run() throws IOException {
     lintCmds();
+    lintFonts();
     lintDuplicateModels();
     List<Path> files;
     try (Stream<Path> walk = Files.walk(staging)) {

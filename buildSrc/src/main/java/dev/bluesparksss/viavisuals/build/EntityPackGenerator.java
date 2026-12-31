@@ -37,6 +37,11 @@ final class EntityPackGenerator {
 
   static final int CMD_BASE = 100000;
   static final int HURT_OFFSET = 400000;
+  private static final String RIDDEN = "ridden";
+  static final int FLAME_CMD = 99900;
+  static final int FLAME_LAYERS = 9;
+  private static final double FLAME_LEAN = 0.15;
+  private static final double FLAME_SCALE_Y = 8;
   static final String TINT_PROXY = "LEATHER_HORSE_ARMOR";
   static final String BASE_PROXY = "PAPER";
 
@@ -47,6 +52,7 @@ final class EntityPackGenerator {
   }
 
   private final VanillaAssets assets;
+  private final Path geometryDir;
   private final Path posedDir;
   private final Map<String, String> textureHistory;
   private final Set<String> postClientEntities = new HashSet<>();
@@ -55,9 +61,10 @@ final class EntityPackGenerator {
   private int nextCmd = CMD_BASE;
   private AnimatedPackGenerator animated;
 
-  EntityPackGenerator(VanillaAssets assets, Path posedDir, Path historyFile, Path registrySinceFile, Consumer<String> logger)
+  EntityPackGenerator(VanillaAssets assets, Path geometryDir, Path posedDir, Path historyFile, Path registrySinceFile, Consumer<String> logger)
       throws IOException {
     this.assets = assets;
+    this.geometryDir = geometryDir;
     this.posedDir = posedDir;
     this.logger = logger;
     this.textureHistory = new TreeMap<>();
@@ -83,10 +90,10 @@ final class EntityPackGenerator {
     JsonObject entities = new JsonObject();
     int models = 0;
     for (Map.Entry<String, JsonElement> ent : specs.entrySet()) {
-      if (ent.getKey().startsWith("_")) {
+      if (ent.getKey().startsWith("_") || ent.getValue().getAsJsonObject().has("boat")) {
         continue;
       }
-      JsonObject spec = expandShorthand(ent.getKey(), ent.getValue().getAsJsonObject());
+      JsonObject spec = ent.getValue().getAsJsonObject();
       JsonObject out = generateEntity(ent.getKey(), spec);
       if (out != null) {
         entities.add(ent.getKey(), out);
@@ -94,22 +101,74 @@ final class EntityPackGenerator {
       }
     }
     catalog.add("entities", entities);
+    catalog.add("boats", new BoatPackGenerator(this, assets, geometryDir, textureHistory).generate(specs));
+    catalog.add("flame", writeFlames());
     logger.accept("Generated " + models + " entity proxy appearance(s) for " + entities.size() + " entity type(s)");
     return catalog;
   }
 
-  private JsonObject expandShorthand(String id, JsonObject spec) {
-    if (!spec.has("boat")) {
-      return spec;
+  private JsonObject writeFlames() throws IOException {
+    double tilt = Math.toRadians(22.5);
+    double scaleZ = FLAME_LEAN * FLAME_SCALE_Y * Math.tan(tilt);
+    double half = 16 * 0.7 / (FLAME_SCALE_Y * Math.sin(tilt));
+    for (int count = 1; count <= FLAME_LAYERS; count++) {
+      double front = 0.3 - (int) (count * 0.45) * 0.02;
+      JsonArray elements = new JsonArray();
+      double width = 8;
+      for (int i = 0; i < count; i++) {
+        double y = 8 + 16 * (0.45 * i + 0.7) / FLAME_SCALE_Y;
+        double z = 16 * (front - (0.03 + 0.45 * FLAME_LEAN) * i) / scaleZ;
+        boolean flip = i / 2 % 2 == 0;
+        elements.add(flameLayer(width, y, 8 + z, half, 22.5, flip ? new int[] {16, 0, 0, 16} : new int[] {0, 0, 16, 16}, i % 2));
+        elements.add(flameLayer(width, y, 8 - z, half, -22.5, flip ? new int[] {0, 16, 16, 0} : new int[] {16, 16, 0, 0}, i % 2));
+        width *= 0.9;
+      }
+      JsonObject textures = new JsonObject();
+      textures.addProperty("0", "minecraft:block/fire_0");
+      textures.addProperty("1", "minecraft:block/fire_1");
+      textures.addProperty("particle", "minecraft:block/fire_0");
+      JsonObject model = new JsonObject();
+      model.add("textures", textures);
+      model.add("elements", elements);
+      String ref = "viavisuals:item/entity/flame_" + count;
+      assets.writeModel(ref, model);
+      overrides.add(new Override(BASE_PROXY, FLAME_CMD + count, ref, false));
     }
-    String wood = spec.get("boat").getAsString();
-    boolean chest = spec.has("chest") && spec.get("chest").getAsBoolean();
-    JsonObject adult = new JsonObject();
-    adult.addProperty("model", id + "/model");
-    adult.addProperty("tex", "entity/" + (chest ? "chest_boat" : "boat") + "/" + wood);
     JsonObject out = new JsonObject();
-    out.add("adult", adult);
-    out.addProperty("vehicle", true);
+    out.addProperty("cmd", FLAME_CMD);
+    out.addProperty("layers", FLAME_LAYERS);
+    out.addProperty("scaleY", FLAME_SCALE_Y);
+    out.addProperty("scaleZ", scaleZ);
+    return out;
+  }
+
+  private static JsonObject flameLayer(double width, double y, double z, double half, double angle, int[] uv, int texture) {
+    JsonObject face = new JsonObject();
+    JsonArray uvs = new JsonArray();
+    for (int v : uv) {
+      uvs.add(v);
+    }
+    face.add("uv", uvs);
+    face.addProperty("texture", "#" + texture);
+    JsonObject faces = new JsonObject();
+    faces.add("up", face);
+    JsonObject rotation = new JsonObject();
+    rotation.add("origin", point(8, y, z));
+    rotation.addProperty("axis", "x");
+    rotation.addProperty("angle", angle);
+    JsonObject element = new JsonObject();
+    element.add("from", point(8 - width, y, z - half));
+    element.add("to", point(8 + width, y, z + half));
+    element.add("rotation", rotation);
+    element.add("faces", faces);
+    return element;
+  }
+
+  private static JsonArray point(double x, double y, double z) {
+    JsonArray out = new JsonArray();
+    for (double v : new double[] {x, y, z}) {
+      out.add(Math.round(v * 10000) / 10000.0);
+    }
     return out;
   }
 
@@ -147,6 +206,9 @@ final class EntityPackGenerator {
       }
       JsonObject ageSpec = spec.getAsJsonObject(age);
       for (Map<String, String> combo : combos) {
+        if (age.equals("baby") && !babyCombo(spec, dims, combo)) {
+          continue;
+        }
         for (String pose : poses) {
           buildAppearance(id, spec, age, ageSpec, dims, combo, pose, appearances);
         }
@@ -166,8 +228,10 @@ final class EntityPackGenerator {
     if (spec.has("fallback")) {
       out.addProperty("fallback", spec.get("fallback").getAsString());
     }
+    if (smallStand(id)) {
+      out.addProperty("small", true);
+    }
     out.addProperty("spin", spec.has("spin") && spec.get("spin").getAsBoolean());
-    out.addProperty("vehicle", spec.has("vehicle") && spec.get("vehicle").getAsBoolean());
     out.addProperty("babyOnly", spec.has("babyOnly") && spec.get("babyOnly").getAsBoolean());
     JsonObject dimsOut = new JsonObject();
     for (Map.Entry<String, Map<String, String>> dim : dims.entrySet()) {
@@ -182,6 +246,18 @@ final class EntityPackGenerator {
     out.add("appearances", appearances);
     out.add("parts", parts);
     return out;
+  }
+
+  private static boolean babyCombo(JsonObject spec, Map<String, Map<String, String>> dims, Map<String, String> combo) {
+    if (spec.has("adultDims")) {
+      for (JsonElement dim : spec.getAsJsonArray("adultDims")) {
+        String first = dims.get(dim.getAsString()).keySet().iterator().next();
+        if (!first.equals(combo.get(dim.getAsString()))) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   private void buildAppearance(
@@ -205,9 +281,7 @@ final class EntityPackGenerator {
 
     JsonArray elements = new JsonArray();
     JsonArray exact = new JsonArray();
-    VanillaGeometry.Space space = spec.has("vehicle") && spec.get("vehicle").getAsBoolean()
-        ? VanillaGeometry.Space.BOAT
-        : spec.has("space") ? VanillaGeometry.Space.valueOf(spec.get("space").getAsString()) : VanillaGeometry.Space.ENTITY;
+    VanillaGeometry.Space space = spec.has("space") ? VanillaGeometry.Space.valueOf(spec.get("space").getAsString()) : VanillaGeometry.Space.ENTITY;
     List<VanillaGeometry.Cube> baseCubes = VanillaGeometry.load(posedFile(baseModel));
     VanillaGeometry.appendElements(elements, baseCubes, space, "#0", 0, null);
     VanillaGeometry.appendElements(exact, baseCubes, space, "#0", 0, null, true);
@@ -233,6 +307,7 @@ final class EntityPackGenerator {
     texMap.addProperty("0", composites.isEmpty() ? backport(baseTex) : composite(baseTex, composites));
 
     int layerIdx = 1;
+    boolean posedLayer = false;
     List<AnimatedPackGenerator.Layer> animatedLayers = new ArrayList<>();
     String rigModel = pick(ageSpec, "model", "modelBy", combo);
     if (spec.has("layers")) {
@@ -248,10 +323,17 @@ final class EntityPackGenerator {
         }
         double inflate = layer.has("inflate") ? layer.get("inflate").getAsDouble() : 0.02;
         String var = "#" + layerIdx;
+        posedLayer |= layerModel.endsWith("@" + pose);
         List<VanillaGeometry.Cube> layerCubes = VanillaGeometry.load(posedFile(layerModel));
-        VanillaGeometry.appendElements(elements, layerCubes, VanillaGeometry.Space.ENTITY, var, inflate, null);
-        VanillaGeometry.appendElements(exact, layerCubes, VanillaGeometry.Space.ENTITY, var, inflate, null, true);
         texMap.addProperty(String.valueOf(layerIdx), backport(layerTex));
+        for (JsonArray list : List.of(elements, exact)) {
+          JsonArray added = new JsonArray();
+          VanillaGeometry.appendElements(added, layerCubes, VanillaGeometry.Space.ENTITY, var, inflate, null, list == exact);
+          if (AnimatedPackGenerator.isEquipment(layerModel)) {
+            VanillaGeometry.dropTransparent(added, stagedTextures(texMap));
+          }
+          added.forEach(list::add);
+        }
         textures.add(layerTex);
         animatedLayers.add(new AnimatedPackGenerator.Layer(layerModel(layer, baby, rigModel, ""), var, inflate));
         layerIdx++;
@@ -265,7 +347,7 @@ final class EntityPackGenerator {
       shiftY(elements, shift);
       shiftY(exact, shift);
     }
-    if (!baby && keepsVanillaAdult(id, spec, combo)) {
+    if (!baby && keepsVanillaAdult(id, spec, combo) || RIDDEN.equals(pose) && !posedLayer) {
       return;
     }
     String since = since(textures);
@@ -322,8 +404,9 @@ final class EntityPackGenerator {
     JsonArray elements = new JsonArray();
     JsonArray exact = new JsonArray();
     List<VanillaGeometry.Cube> partCubes = VanillaGeometry.load(posedFile(model));
-    VanillaGeometry.appendElements(elements, partCubes, VanillaGeometry.Space.ENTITY, "#0", 0.05, null);
-    VanillaGeometry.appendElements(exact, partCubes, VanillaGeometry.Space.ENTITY, "#0", 0.05, null, true);
+    double inflate = part.has("inflate") ? part.get("inflate").getAsDouble() : 0.05;
+    VanillaGeometry.appendElements(elements, partCubes, VanillaGeometry.Space.ENTITY, "#0", inflate, null);
+    VanillaGeometry.appendElements(exact, partCubes, VanillaGeometry.Space.ENTITY, "#0", inflate, null, true);
     for (JsonArray list : List.of(elements, exact)) {
       for (JsonElement el : list) {
         for (Map.Entry<String, JsonElement> face : el.getAsJsonObject().getAsJsonObject("faces").entrySet()) {
@@ -342,7 +425,7 @@ final class EntityPackGenerator {
     String hurtRef = writeEntityModel(id, key, elements, exact, hurtTextures(texMap), fit, true);
     int cmd = nextCmd++;
     if (animated != null && pose.isEmpty()) {
-      animated.addTintedPart(id, key, model, ageSpec.get("model").getAsString(), backport(tex), 0.05);
+      animated.addTintedPart(id, key, model, ageSpec.get("model").getAsString(), backport(tex), inflate);
     }
     overrides.add(new Override(TINT_PROXY, cmd, modelRef, true));
     overrides.add(new Override(TINT_PROXY, cmd + HURT_OFFSET, hurtRef, true));
@@ -361,8 +444,7 @@ final class EntityPackGenerator {
    * variant value listed in "newValues".
    */
   private boolean keepsVanillaAdult(String id, JsonObject spec, Map<String, String> combo) {
-    if (postClientEntities.contains(id) || (spec.has("vehicle") && spec.get("vehicle").getAsBoolean())
-        || (spec.has("remodel") && spec.get("remodel").getAsBoolean())) {
+    if (postClientEntities.contains(id) || (spec.has("remodel") && spec.get("remodel").getAsBoolean())) {
       return false;
     }
     if (spec.has("newValues")) {
@@ -501,7 +583,7 @@ final class EntityPackGenerator {
   private String since(List<String> textures) {
     String best = FIRST_VERSION;
     for (String tex : textures) {
-      String ver = textureHistory.getOrDefault("minecraft:" + tex, "26.3");
+      String ver = textureHistory.getOrDefault("minecraft:" + tex, "26.4.1");
       if (isAfter(ver, best)) {
         best = ver;
       }
@@ -588,7 +670,7 @@ final class EntityPackGenerator {
   }
 
   /** Compresses around the feet centre (8,0,8) so the model fits the legacy -16..32 element bounds. */
-  private static Fit fit(JsonArray elements) {
+  static Fit fit(JsonArray elements) {
     double halfXz = 0;
     double maxY = 0;
     double minY = 0;
@@ -640,7 +722,7 @@ final class EntityPackGenerator {
     textures.addProperty("particle", texMap.get("0").getAsString());
     model.add("textures", textures);
     model.add("elements", elements);
-    model.add("display", display(fit.scale));
+    model.add("display", display(id, fit.scale));
     String ref = VanillaAssets.NS + ":entity/" + id + "/" + sha1(key.getBytes(StandardCharsets.UTF_8)).substring(0, 12)
         + (hurt ? "_hurt" : "");
     assets.writeModel(ref, model);
@@ -686,7 +768,7 @@ final class EntityPackGenerator {
    * fixed: ItemDisplay renders rotate(Y 180) then this transform; feet at the display origin.
    * head: armor-stand helmet (CustomHeadLayer 0.625 flip) calibrated by the runtime's armor-stand offset.
    */
-  private static JsonObject display(double s) {
+  private static JsonObject display(String id, double s) throws IOException {
     double inv = 1.0 / s;
     JsonObject display = new JsonObject();
     JsonObject fixed = new JsonObject();
@@ -697,10 +779,26 @@ final class EntityPackGenerator {
     double headScale = 1.6 * inv;
     JsonObject head = new JsonObject();
     head.add("rotation", VanillaGeometry.vec(0, 180, 0));
-    head.add("translation", VanillaGeometry.vec(0, clamp(-6.5 + 8 * headScale - 12.8), 0));
+    if (smallStand(id)) {
+      headScale /= 0.7;
+      if (headScale > 4) {
+        throw new IOException(id + " is too big for a small armor stand (" + headScale + ")");
+      }
+      head.add("translation", VanillaGeometry.vec(0, clamp(8 * headScale - (0.90125 + SMALL_STAND_HEIGHT) * 16 / (0.625 * 0.7)), 0));
+    } else {
+      head.add("translation", VanillaGeometry.vec(0, clamp(-6.5 + 8 * headScale - 12.8), 0));
+    }
     head.add("scale", VanillaGeometry.vec(headScale, headScale, headScale));
     display.add("head", head);
     return display;
+  }
+
+  /** Height of the feet of a small armor stand above the feet of the mob, EntityProxies uses the same number. */
+  private static final double SMALL_STAND_HEIGHT = 0.2;
+
+  /** Low mobs without animated limbs: a full armor stand would stand in the ground, where the client stops drawing it early. */
+  private static boolean smallStand(String id) {
+    return List.of("cushion", "sulfur_cube", "squid", "glow_squid").contains(id);
   }
 
   private static double clamp(double v) {

@@ -27,6 +27,10 @@ public abstract class AnimDriver {
     tick(ent, pose, changed, events, eventCount);
   }
 
+  public boolean idleHands() {
+    return true;
+  }
+
   protected abstract void tick(Entity ent, String pose, boolean poseChanged, int[] events, int eventCount);
 
   public void apply(double[] pose) {

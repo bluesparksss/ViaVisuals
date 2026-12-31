@@ -11,14 +11,17 @@ import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPl
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import dev.bluesparksss.viavisuals.version.VersionManager;
 import io.github.retrooper.packetevents.util.SpigotConversionUtil;
+import io.papermc.paper.math.Position;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -36,12 +39,14 @@ public final class CarrierResync extends PacketListenerAbstract {
 
   private final JavaPlugin plugin;
   private final BlockCatalog catalog;
+  private final LightResync light;
   private final Map<UUID, Set<Long>> pending = new ConcurrentHashMap<>();
 
-  public CarrierResync(JavaPlugin plugin, BlockCatalog catalog) {
+  public CarrierResync(JavaPlugin plugin, BlockCatalog catalog, LightResync light) {
     super(PacketListenerPriority.MONITOR);
     this.plugin = plugin;
     this.catalog = catalog;
+    this.light = light;
   }
 
   @Override
@@ -93,6 +98,10 @@ public final class CarrierResync extends PacketListenerAbstract {
     if (seeds == null) {
       return;
     }
+    Player player = Bukkit.getPlayer(id);
+    if (player != null && VersionManager.tryGetVisualVersion(player).filter(ver -> ver.olderThan(ProtocolVersion.v1_20)).isPresent()) {
+      seeds.forEach(seed -> light.predicted(id, unpackX(seed), unpackY(seed), unpackZ(seed)));
+    }
     pass(id, seeds);
     Bukkit.getScheduler().runTaskLater(plugin, () -> pass(id, seeds), AGAIN_TICKS);
   }
@@ -136,8 +145,12 @@ public final class CarrierResync extends PacketListenerAbstract {
         }
       }
     }
-    for (Block blk : resend) {
-      player.sendBlockChange(blk.getLocation(), blk.getBlockData());
+    if (!resend.isEmpty()) {
+      Map<Position, BlockData> changes = new HashMap<>();
+      for (Block blk : resend) {
+        changes.put(Position.block(blk.getX(), blk.getY(), blk.getZ()), blk.getBlockData());
+      }
+      player.sendMultiBlockChange(changes);
     }
   }
 

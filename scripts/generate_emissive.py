@@ -16,7 +16,7 @@ from PIL import Image
 import vanilla_cache
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-ASSETS = vanilla_cache.assets("26.3") / "textures" / "block"
+ASSETS = vanilla_cache.assets("26.4.1") / "textures" / "block"
 OVERLAY = PLUGIN_ROOT / "resource-pack-src" / "overlay" / "assets"
 OUT = OVERLAY / "viavisuals" / "textures" / "block"
 

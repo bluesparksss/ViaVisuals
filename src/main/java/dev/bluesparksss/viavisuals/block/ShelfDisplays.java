@@ -6,6 +6,7 @@ import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.util.Vector3f;
 import com.github.retrooper.packetevents.wrapper.PacketWrapper;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
+import dev.bluesparksss.viavisuals.entity.anim.Refl;
 import dev.bluesparksss.viavisuals.display.ProxyEntities;
 import dev.bluesparksss.viavisuals.item.ItemTranslator;
 import dev.bluesparksss.viavisuals.version.VersionManager;
@@ -24,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -86,12 +88,16 @@ public final class ShelfDisplays {
   }
 
   public void clearChunk(User user, int cx, int cz) {
+    keepInChunk(user, cx, cz, Set.of());
+  }
+
+  public void keepInChunk(User user, int cx, int cz, Set<Long> keep) {
     Map<Long, Shelf> shelves = byViewer.get(user.getUUID());
     if (shelves == null) {
       return;
     }
     shelves.values().removeIf(shelf -> {
-      if ((shelf.x >> 4) == cx && (shelf.z >> 4) == cz) {
+      if ((shelf.x >> 4) == cx && (shelf.z >> 4) == cz && !keep.contains(BlockDisplays.pack(shelf.x, shelf.y, shelf.z))) {
         destroy(user, shelf);
         return true;
       }
@@ -231,13 +237,13 @@ public final class ShelfDisplays {
     ItemStack[] out = new ItemStack[SLOTS];
     try {
       BlockState state = block.getState(false);
-      Object inv = state.getClass().getMethod("getInventory").invoke(state);
+      Object inv = Refl.call(state, "getInventory");
       if (inv instanceof Inventory inventory) {
         for (int i = 0; i < Math.min(SLOTS, inventory.getSize()); i++) {
           out[i] = inventory.getItem(i);
         }
       }
-    } catch (ReflectiveOperationException | RuntimeException ex) {
+    } catch (RuntimeException ex) {
     }
     return out;
   }

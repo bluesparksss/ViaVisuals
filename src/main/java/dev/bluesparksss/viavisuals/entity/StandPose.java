@@ -6,6 +6,7 @@ import com.github.retrooper.packetevents.util.Vector3f;
 public final class StandPose {
 
   public static final double NECK = 1.501 - 1.0 / 16.0;
+  public static final double SMALL_NECK = 1.501 - 0.03125 - 0.7 * (1 + 1.0 / 16.0);
 
   public record Pose(float headX, float headY, float headZ, double dx, double dy, double dz) {
   }
@@ -14,69 +15,48 @@ public final class StandPose {
   }
 
   public static Pose solve(Quaternion4f rot, Vector3f trans, float yaw, double standOff) {
-    double[][] local = matrix(rot);
-    double[][] disp = rotY(-yaw);
-    double[][] world = mul(mul(disp, local), transpose(disp));
-    double[] tw = apply(disp, new double[] {trans.getX(), trans.getY(), trans.getZ()});
+    return solve(rot, trans, yaw, new double[] {0, standOff + NECK, 0}, NECK);
+  }
 
-    double[][] body = rotY(180.0 - yaw);
-    double[][] flip = {{-1, 0, 0}, {0, -1, 0}, {0, 0, 1}};
-    double[][] model = mul(mul(mul(mul(flip, transpose(body)), world), body), flip);
-    double y = Math.asin(Math.max(-1, Math.min(1, -model[2][0])));
-    double x = Math.atan2(model[2][1], model[2][2]);
-    double z = Math.atan2(model[1][0], model[0][0]);
+  public static Pose solve(Quaternion4f rot, Vector3f trans, float yaw, double[] offset, double neckHeight) {
+    double qx = rot.getX();
+    double qy = rot.getY();
+    double qz = rot.getZ();
+    double qw = rot.getW();
+    double m00 = 1 - 2 * (qy * qy + qz * qz);
+    double m01 = 2 * (qx * qy - qz * qw);
+    double m02 = 2 * (qx * qz + qy * qw);
+    double m10 = 2 * (qx * qy + qz * qw);
+    double m11 = 1 - 2 * (qx * qx + qz * qz);
+    double m12 = 2 * (qy * qz - qx * qw);
+    double m20 = 2 * (qx * qz - qy * qw);
+    double m21 = 2 * (qy * qz + qx * qw);
+    double m22 = 1 - 2 * (qx * qx + qy * qy);
 
-    double[] neck = apply(world, new double[] {0, standOff + NECK, 0});
+    // the head angles do not depend on the yaw, it turns the body and the display alike
+    double y = Math.asin(Math.max(-1, Math.min(1, m20)));
+    double x = Math.atan2(m21, m22);
+    double z = Math.atan2(-m10, m00);
+    if (m00 * m00 + m10 * m10 < 1e-6) {
+      // facing exactly sideways, x and z turn around the same axis
+      z = 0;
+      x = Math.atan2(y > 0 ? -m01 : m01, m11);
+    }
+
+    double c = 1;
+    double s = 0;
+    if (yaw != 0) {
+      double r = Math.toRadians(-yaw);
+      c = Math.cos(r);
+      s = Math.sin(r);
+    }
+    double ox = c * offset[0] - s * offset[2];
+    double oy = offset[1];
+    double oz = s * offset[0] + c * offset[2];
+    double px = trans.getX() + m00 * ox + m01 * oy + m02 * oz;
+    double py = trans.getY() + m10 * ox + m11 * oy + m12 * oz;
+    double pz = trans.getZ() + m20 * ox + m21 * oy + m22 * oz;
     return new Pose((float) Math.toDegrees(x), (float) Math.toDegrees(y), (float) Math.toDegrees(z),
-        tw[0] + neck[0], tw[1] + neck[1] - NECK, tw[2] + neck[2]);
-  }
-
-  private static double[][] matrix(Quaternion4f q) {
-    double x = q.getX();
-    double y = q.getY();
-    double z = q.getZ();
-    double w = q.getW();
-    return new double[][] {
-        {1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)},
-        {2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)},
-        {2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)},
-    };
-  }
-
-  private static double[][] rotY(double deg) {
-    double r = Math.toRadians(deg);
-    double c = Math.cos(r);
-    double s = Math.sin(r);
-    return new double[][] {{c, 0, s}, {0, 1, 0}, {-s, 0, c}};
-  }
-
-  private static double[][] mul(double[][] a, double[][] b) {
-    double[][] out = new double[3][3];
-    for (int i = 0; i < 3; i++) {
-      for (int j = 0; j < 3; j++) {
-        for (int k = 0; k < 3; k++) {
-          out[i][j] += a[i][k] * b[k][j];
-        }
-      }
-    }
-    return out;
-  }
-
-  private static double[][] transpose(double[][] m) {
-    double[][] out = new double[3][3];
-    for (int i = 0; i < 3; i++) {
-      for (int j = 0; j < 3; j++) {
-        out[i][j] = m[j][i];
-      }
-    }
-    return out;
-  }
-
-  private static double[] apply(double[][] m, double[] v) {
-    return new double[] {
-        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
-        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
-        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
-    };
+        c * px + s * pz, py - neckHeight, c * pz - s * px);
   }
 }

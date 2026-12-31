@@ -5,8 +5,8 @@ import java.util.Locale;
 
 public final class PackSource {
 
-  public static final String URL = "https://github.com/bluesparksss/ViaVisuals-Pack/releases/download/v2/ViaVisuals-resource-pack.zip";
-  public static final String SHA1 = "b82318712b1637ed282c941e6efabb500d6f77ef";
+  public static final String URL = "https://github.com/bluesparksss/ViaVisuals-Pack/releases/download/v3/ViaVisuals-resource-pack.zip";
+  public static final String SHA1 = "81b27bfa7135b98284cadb8adef57d82d567ad37";
 
   private PackSource() {
   }
