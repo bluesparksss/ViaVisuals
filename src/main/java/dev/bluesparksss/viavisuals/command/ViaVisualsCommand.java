@@ -22,9 +22,24 @@ import org.bukkit.inventory.ItemStack;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 
 public final class ViaVisualsCommand implements TabExecutor {
+
+  private static final Map<String, String> PERMISSIONS = Map.ofEntries(
+      Map.entry("reload", "viavisuals.reload"),
+      Map.entry("profile", "viavisuals.reload"),
+      Map.entry("resync", "viavisuals.reload"),
+      Map.entry("packstate", "viavisuals.reload"),
+      Map.entry("give", "viavisuals.give"),
+      Map.entry("enchant", "viavisuals.enchant"),
+      Map.entry("summon", "viavisuals.summon"),
+      Map.entry("info", "viavisuals.debug"),
+      Map.entry("displays", "viavisuals.debug"),
+      Map.entry("occlusion", "viavisuals.debug"),
+      Map.entry("locatortest", "viavisuals.debug"),
+      Map.entry("anim", "viavisuals.debug"));
 
   private final ViaVisualsPlugin plugin;
   private final ItemCatalog items;
@@ -40,11 +55,17 @@ public final class ViaVisualsCommand implements TabExecutor {
       sender.sendMessage("/" + label + " reload | info [player] | profile <player> <version|reset> | resync <player> | give <player> <item> [amount] | enchant <player> <enchantment> [level] | summon <entity> [amount]");
       return true;
     }
-    switch (args[0].toLowerCase(Locale.ROOT)) {
+    String sub = args[0].toLowerCase(Locale.ROOT);
+    String perm = PERMISSIONS.get(sub);
+    if (perm == null) {
+      sender.sendMessage("Unknown subcommand.");
+      return true;
+    }
+    if (deny(sender, perm)) {
+      return true;
+    }
+    switch (sub) {
       case "reload" -> {
-        if (deny(sender, "viavisuals.reload")) {
-          return true;
-        }
         plugin.reloadViaVisualsConfig();
         sender.sendMessage("ViaVisuals config reloaded.");
       }
@@ -63,7 +84,7 @@ public final class ViaVisualsCommand implements TabExecutor {
       case "give" -> give(sender, args);
       case "enchant" -> enchant(sender, args);
       case "summon" -> summon(sender, args);
-      case "anim" -> sender.sendMessage(plugin.entityProxies().animDebug(sender, args));
+      case "anim" -> anim(sender, args);
       default -> sender.sendMessage("Unknown subcommand.");
     }
     return true;
@@ -93,9 +114,6 @@ public final class ViaVisualsCommand implements TabExecutor {
   }
 
   private void profile(CommandSender sender, String[] args) {
-    if (deny(sender, "viavisuals.reload")) {
-      return;
-    }
     Player target = args.length > 1 ? Bukkit.getPlayerExact(args[1]) : null;
     if (target == null || args.length < 3) {
       sender.sendMessage("Usage: profile <player> <version|reset>");
@@ -121,9 +139,6 @@ public final class ViaVisualsCommand implements TabExecutor {
   }
 
   private void packState(CommandSender sender, String[] args) {
-    if (deny(sender, "viavisuals.reload")) {
-      return;
-    }
     Player target = args.length > 2 ? Bukkit.getPlayerExact(args[1]) : null;
     ClientProfiles.Pack state = null;
     if (args.length > 2) {
@@ -143,9 +158,6 @@ public final class ViaVisualsCommand implements TabExecutor {
   }
 
   private void resync(CommandSender sender, String[] args) {
-    if (deny(sender, "viavisuals.reload")) {
-      return;
-    }
     Player target = args.length > 1 ? Bukkit.getPlayerExact(args[1]) : sender instanceof Player p ? p : null;
     if (target == null) {
       sender.sendMessage("Usage: resync <player>");
@@ -156,9 +168,6 @@ public final class ViaVisualsCommand implements TabExecutor {
   }
 
   private void give(CommandSender sender, String[] args) {
-    if (deny(sender, "viavisuals.give")) {
-      return;
-    }
     if (args.length < 3) {
       sender.sendMessage("Usage: give <player> <item> [amount]");
       return;
@@ -175,9 +184,6 @@ public final class ViaVisualsCommand implements TabExecutor {
   }
 
   private void enchant(CommandSender sender, String[] args) {
-    if (deny(sender, "viavisuals.enchant")) {
-      return;
-    }
     if (args.length < 3) {
       sender.sendMessage("Usage: enchant <player> <enchantment> [level]");
       return;
@@ -200,9 +206,6 @@ public final class ViaVisualsCommand implements TabExecutor {
   }
 
   private void summon(CommandSender sender, String[] args) {
-    if (deny(sender, "viavisuals.summon")) {
-      return;
-    }
     if (!(sender instanceof Player player) || args.length < 2) {
       sender.sendMessage("Usage (in game): summon <entity> [amount]");
       return;
@@ -228,6 +231,14 @@ public final class ViaVisualsCommand implements TabExecutor {
     }
   }
 
+  private void anim(CommandSender sender, String[] args) {
+    try {
+      sender.sendMessage(plugin.entityProxies().animDebug(sender, args));
+    } catch (NumberFormatException ex) {
+      sender.sendMessage("Not a number: " + ex.getMessage());
+    }
+  }
+
   private void occlusion(CommandSender sender, String[] args) {
     Player target = args.length > 4 ? Bukkit.getPlayerExact(args[1]) : null;
     var occ = plugin.blockDisplays().occlusion();
@@ -235,9 +246,17 @@ public final class ViaVisualsCommand implements TabExecutor {
       sender.sendMessage("occlusion <player> <x> <y> <z>");
       return;
     }
-    int x = Integer.parseInt(args[2]);
-    int y = Integer.parseInt(args[3]);
-    int z = Integer.parseInt(args[4]);
+    int x;
+    int y;
+    int z;
+    try {
+      x = Integer.parseInt(args[2]);
+      y = Integer.parseInt(args[3]);
+      z = Integer.parseInt(args[4]);
+    } catch (NumberFormatException ex) {
+      sender.sendMessage("occlusion <player> <x> <y> <z>");
+      return;
+    }
     var world = target.getWorld();
     var type = world.getBlockAt(x, y, z).getType();
     var eye = target.getEyeLocation();
@@ -281,11 +300,17 @@ public final class ViaVisualsCommand implements TabExecutor {
     List<String> out = new ArrayList<>();
     if (args.length == 1) {
       for (String sub : List.of("reload", "info", "profile", "resync", "packstate", "displays", "give", "enchant", "summon", "anim")) {
-        if (sub.startsWith(args[0].toLowerCase(Locale.ROOT))) {
+        if (sub.startsWith(args[0].toLowerCase(Locale.ROOT)) && sender.hasPermission(PERMISSIONS.get(sub))) {
           out.add(sub);
         }
       }
-    } else if (args.length == 3 && "give".equalsIgnoreCase(args[0])) {
+      return out;
+    }
+    String perm = args.length == 0 ? null : PERMISSIONS.get(args[0].toLowerCase(Locale.ROOT));
+    if (perm == null || !sender.hasPermission(perm)) {
+      return out;
+    }
+    if (args.length == 3 && "give".equalsIgnoreCase(args[0])) {
       for (ItemCatalog.ItemEntry ent : items.entries()) {
         if (ent.id().startsWith(args[2].toLowerCase(Locale.ROOT))) {
           out.add(ent.id());
