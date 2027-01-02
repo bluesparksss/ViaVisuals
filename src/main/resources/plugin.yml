@@ -35,3 +35,6 @@ permissions:
   viavisuals.reload:
     description: Reloads ViaVisuals config.yml.
     default: op
+  viavisuals.debug:
+    description: Allows the info, displays, occlusion, locatortest and anim subcommands.
+    default: op
